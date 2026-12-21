@@ -43,11 +43,19 @@ State as of 2026-12-21. Read this before touching anything.
    `SetPreferredAppMode(1)` (also tried before window creation) and DWM dark attributes all
    left the scrollbar at 149,149,149. Do not claim it is fixed. Options: a Scintilla build
    with dark mode, or hide the native scrollbars and draw our own.
-4. **v0.1 editor features are done**: folding by indentation (`compute_fold_levels` in
-   `src/editor/lexer.mojo`), brace matching highlight, auto-indent, multiple cursors,
-   CRLF/LF per tab, drag tabs, external file change detection, split view, minimap.
+4. **v0.1 editor features are done** (verified in the running window, not just wired):
+   folding by indentation (`compute_fold_levels` in `src/editor/lexer.mojo`) and click on
+   the fold marker toggles it; brace matching highlight updates as the caret moves;
+   auto-close brackets and Enter between a pair; auto-indent on Enter (Scintilla's
+   SCI_SETTABINDENTS does it, do not add it again); multiple cursors (Ctrl+Click);
+   CRLF/LF per tab; drag tabs; external file change detection; split view; minimap.
+   Notes: `mc_sci_add_text` suppresses notifications while inserting (otherwise the app
+   treats its own text as typing and recurses); `mc_sci_clear` must send an ANSI empty
+   string (a wide `L""` literal is a no-op); `SCI_SETREADONLY` is per document, so the
+   minimap is disabled with `EnableWindow(FALSE)` instead.
    All Scintilla message constants were re-verified against `Scintilla.h` (commit 29732f7);
    `scripts/verify_scintilla_consts.ps1` re-runs that check.
+   `scripts/sci_text.ps1 -ProcessId <pid>` dumps every view's text for tests.
 5. **Start screen is minimal** — no recent projects list, no templates, no Git clone, no SDK setup
    wizard. It only shows New File / Open File / Open Folder.
 6. **Terminal tab is a placeholder** — ConPTY not implemented.
