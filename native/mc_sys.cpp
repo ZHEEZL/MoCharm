@@ -41,6 +41,7 @@ enum {
     SCI_STYLESETFONT = 2056,
     SCI_STYLESETUNDERLINE = 2059,
     SCI_SETEMPTYSELECTION = 2556,
+    SCI_REPLACESEL = 2170,
 };
 
 static std::wstring mc_w(const char* p, int n) { return mc_utf8_to_wide(p, n); }
@@ -142,7 +143,10 @@ MC_API int mc_sci_minimap_create(void) {
         SendMessageW(g.sci, 2376, 0, (LPARAM)doc);               // SCI_ADDREFDOCUMENT
         SendMessageW(g.sci3, 2358, 0, (LPARAM)doc);              // SCI_SETDOCPOINTER
     }
-    SendMessageW(g.sci3, 2171, 1, 0);   // SCI_SETREADONLY
+    // Scintilla's read-only flag lives on the shared Document, so SCI_SETREADONLY
+    // here would lock every view. Disable the window instead: it still renders
+    // the shared document but never takes focus or input.
+    EnableWindow(g.sci3, FALSE);
     SendMessageW(g.sci3, 2130, 0, 0);   // SCI_SETHSCROLLBAR off
     SendMessageW(g.sci3, 2280, 0, 0);   // SCI_SETVSCROLLBAR off
     return 1;
@@ -202,11 +206,24 @@ MC_API int mc_sci_has_focus(void) {
 }
 
 MC_API void mc_sci_set_text(const char* utf8, int len) {
-    if (!sci_t() || !utf8) return;
+    if (!sci_t()) return;
+    // Empty text arrives with a null pointer and len 0; that must still clear
+    // the buffer (a new untitled tab was showing the previous tab's text).
+    if (!utf8) { if (len > 0) return; len = 0; }
     if (len < 0) len = (int)strlen(utf8);
-    std::string s(utf8, (size_t)len);
+    std::string s(utf8 ? utf8 : "", (size_t)len);
     g_sciSuppress = true;
     SendMessageW(sci_t(), SCI_SETTEXT, 0, (LPARAM)s.c_str());
+    g_sciSuppress = false;
+}
+
+// Clear the buffer. SCI_SETTEXT with a null pointer is a no-op in Scintilla,
+// so an empty Mojo String (null ptr, len 0) never cleared the previous tab.
+// The text must be an ANSI/UTF-8 empty string, not a wide L"" literal.
+MC_API void mc_sci_clear(void) {
+    if (!sci_t()) return;
+    g_sciSuppress = true;
+    SendMessageW(sci_t(), SCI_SETTEXT, 0, (LPARAM)"");
     g_sciSuppress = false;
 }
 
@@ -227,6 +244,14 @@ MC_API void mc_sci_add_text(const char* utf8, int len) {
     if (!sci_t() || !utf8 || len <= 0) return;
     std::string s(utf8, (size_t)len);
     SendMessageW(sci_t(), SCI_ADDTEXT, (WPARAM)len, (LPARAM)s.c_str());
+}
+
+// Replace the current selection (or insert at the caret) with UTF-8 text.
+// Used by auto-close: insert "()" then move the caret back between the pair.
+MC_API void mc_sci_replace_sel(const char* utf8, int len) {
+    if (!sci_t() || !utf8) return;
+    std::string s(utf8, (size_t)(len > 0 ? len : 0));
+    SendMessageW(sci_t(), SCI_REPLACESEL, 0, (LPARAM)s.c_str());
 }
 
 MC_API long long mc_sci_send(unsigned int msg, long long wp, long long lp) {

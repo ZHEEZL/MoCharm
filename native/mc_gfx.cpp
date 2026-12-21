@@ -384,8 +384,8 @@ struct SCNotify {
     int x;
     int y;
     int token;
-    intptr_t annotationLinesAdded;
-    int updated;
+    int annotationLinesAdded;
+    uintptr_t updated;
     int listCompletionMethod;
     int characterSource;
 };
@@ -544,12 +544,18 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 SCNotify* sc = (SCNotify*)l;
                 int code = (int)nh->code;
                 if (code == SCIN_CHARADDED) {
-                    mc_push_event(EV_SCI, 0, 0, code, (int)sc->position, sc->ch, sc->characterSource);
+                    // SCN_CHARADDED does not fill in sc->position; the caret is
+                    // already past the new character, so its position is pos-1.
+                    int cpos = (int)SendMessageW(nh->hwndFrom, 2008, 0, 0) - 1;  // SCI_GETCURRENTPOS
+                    mc_push_event(EV_SCI, 0, 0, code, cpos, sc->ch, sc->characterSource);
                 } else if (code == SCIN_MODIFIED) {
                     if (sc->modificationType & 0x3)
                         mc_push_event(EV_SCI, 0, 0, code, (int)sc->position, sc->modificationType, (int)sc->linesAdded);
                 } else if (code == SCIN_UPDATEUI) {
                     mc_push_event(EV_SCI, 0, 0, code, 0, sc->updated, 0);
+                } else if (code == SCIN_MARGINCLICK) {
+                    // position = click position, margin = margin number (2 = folding)
+                    mc_push_event(EV_SCI, 0, 0, code, (int)sc->position, sc->margin, 0);
                 } else {
                     mc_push_event(EV_SCI, 0, 0, code, (int)sc->position, sc->ch, sc->updated);
                 }

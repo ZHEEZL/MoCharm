@@ -280,6 +280,7 @@ struct App(Movable):
     var tab_drag_tw: Int
     var tab_drag_ed_x: Int
     var ext_check_ms: Int
+    var autoclose_busy: Bool
     var split_on: Bool
     var split_x: Int
     var split_y: Int
@@ -365,6 +366,7 @@ struct App(Movable):
         self.tab_drag_tw = 190
         self.tab_drag_ed_x = 0
         self.ext_check_ms = 0
+        self.autoclose_busy = False
         self.split_on = False
         self.split_x = -1
         self.split_y = -1
@@ -464,6 +466,30 @@ struct App(Movable):
             self.dirty = True
             if self.popup_kind == POPUP_SETTINGS:
                 self.draw_popup()
+
+    def _autoclose_after_char(mut self, pos: Int) -> None:
+        # Called after a character was typed at `pos` (the position of the char).
+        # Only acts on the main view. Pairs: ( ) [ ] { }
+        if self.active < 0 or self.active >= len(self.tabs):
+            return
+        var ch = scintilla.char_at(pos)
+        var close = ""
+        if ch == 40:
+            close = ")"
+        elif ch == 91:
+            close = "]"
+        elif ch == 123:
+            close = "}"
+        if close.byte_length() > 0:
+            # Insert the closing bracket right after the caret, then step back.
+            self.autoclose_busy = True
+            scintilla.set_sel(pos + 1, pos + 1)
+            scintilla.insert_at_caret(close)
+            scintilla.set_sel(pos + 1, pos + 1)
+            self.autoclose_busy = False
+            return
+        # Enter indentation is already handled by Scintilla (it copies the
+        # indentation of the previous line on a newline).
 
     def _update_braces(self) -> None:
         # Highlight the bracket pair at the caret, or mark it red when unmatched.
@@ -1938,6 +1964,8 @@ struct App(Movable):
             return
         if code == host.SCIN_CHARADDED:
             self.tabs[self.active].dirty = True
+            if not self.autoclose_busy:
+                self._autoclose_after_char(b)
             self.refresh_lex()
             self._update_title()
             self.dirty = True
@@ -1953,6 +1981,12 @@ struct App(Movable):
             if (c & 0x3) != 0:
                 self.tabs[self.active].dirty = True
                 self._update_title()
+                self.dirty = True
+        elif code == host.SCIN_MARGINCLICK:
+            # b = click position, c = margin number; margin 2 is the fold margin.
+            if c == 2:
+                var line0 = scintilla.line_from_position(b)
+                scintilla.toggle_fold(line0)
                 self.dirty = True
 
     def _on_event(mut self, ev: List[Int32]) -> None:
@@ -2035,9 +2069,13 @@ struct App(Movable):
             if self.has_tab():
                 var pl = self.tabs[self.active].line
                 var pc = self.tabs[self.active].col
+                var ppos = self.tabs[self.active].pos
                 self._poll_caret()
                 if self.tabs[self.active].line != pl or self.tabs[self.active].col != pc:
                     self.dirty = True
+                if self.tabs[self.active].pos != ppos:
+                    # caret moved: re-evaluate the bracket pair under it
+                    self._update_braces()
             self._check_external_changes()
             if self.dirty:
                 self.dirty = False

@@ -359,7 +359,7 @@ def sci_has_focus() -> Bool:
 def sci_set_text(var text: String):
     var n = text.byte_length()
     if n == 0:
-        external_call["mc_sci_set_text", NoneType](text.unsafe_ptr(), Int32(0))
+        external_call["mc_sci_clear", NoneType]()
     else:
         external_call["mc_sci_set_text", NoneType](text.unsafe_ptr(), Int32(n))
 
@@ -438,6 +438,10 @@ def sci_search(
         )
         != 0
     )
+
+
+def sci_replace_sel(var text: String):
+    external_call["mc_sci_replace_sel", NoneType](text.unsafe_ptr(), Int32(text.byte_length()))
 
 
 def sci_replace_target(var text: String):

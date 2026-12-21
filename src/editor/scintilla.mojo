@@ -73,6 +73,12 @@ comptime SCI_SETHSCROLLBAR = 2130
 comptime SCI_SETVSCROLLBAR = 2280
 comptime SCI_SETSCROLLWIDTH = 2274
 comptime SCI_SETZOOM = 2373
+comptime SCI_REPLACESEL = 2170
+comptime SCI_GETLINEINDENTATION = 2127
+comptime SCI_GETLINEINDENTPOSITION = 2128
+comptime SCI_GETCURLINE = 2027
+comptime SCI_POSITIONFROMLINE = 2167
+comptime SCI_GETANCHOR = 2009
 comptime SCI_GETEOLMODE = 2030
 comptime SCI_SETEOLMODE = 2031
 comptime SCI_CONVERTEOLS = 2029
@@ -211,7 +217,9 @@ def configure_minimap(th: Theme, font: String) -> None:
     host.sci_send(SCI_SETWRAPMODE, 0, 0)
     host.sci_send(SCI_SETCARETLINEVISIBLE, 0, 0)
     host.sci_send(SCI_SETCARETWIDTH, 0, 0)
-    host.sci_send(SCI_SETREADONLY, 1, 0)
+    # Do not call SCI_SETREADONLY here: the read-only flag belongs to the shared
+    # Document and would make the main editor read-only too. The host disables
+    # the minimap window so it cannot take input.
 
 
 def set_text(text: String) -> None:
@@ -228,6 +236,10 @@ def get_text() -> String:
 
 def get_line_count() -> Int:
     return Int(host.sci_send(SCI_GETLINECOUNT, 0, 0))
+
+
+def text_length() -> Int:
+    return Int(host.sci_send(SCI_GETLENGTH, 0, 0))
 
 
 def is_modified() -> Bool:
@@ -342,6 +354,28 @@ def char_at(pos: Int) -> Int:
 def insert_at_caret(text: String) -> None:
     # SCI_ADDTEXT inserts at the current position and moves the caret past it.
     host.sci_add_text(text)
+
+
+def replace_sel(text: String) -> None:
+    # SCI_REPLACESEL replaces the selection (or inserts at the caret) and
+    # keeps the undo history intact.
+    host.sci_replace_sel(text)
+
+
+def get_anchor() -> Int:
+    return Int(host.sci_send(SCI_GETANCHOR, 0, 0))
+
+
+def line_indent(line0: Int) -> Int:
+    return Int(host.sci_send(SCI_GETLINEINDENTATION, line0, 0))
+
+
+def line_indent_position(line0: Int) -> Int:
+    return Int(host.sci_send(SCI_GETLINEINDENTPOSITION, line0, 0))
+
+
+def position_from_line(line0: Int) -> Int:
+    return Int(host.sci_send(SCI_POSITIONFROMLINE, line0, 0))
 
 
 def set_sel(start: Int, end: Int) -> None:
