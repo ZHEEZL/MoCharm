@@ -90,7 +90,7 @@ bool mc_is_global_shortcut(int vk, int mods) {
         switch (vk) {
             case 'S': case 'N': case 'O': case 'W': case 'P': case 'B':
             case 'G': case 'H': case 'F': case 'J': case 'T': case 'Q':
-            case 'K': case 'I':
+            case 'K': case 'I': case VK_OEM_PERIOD:
             case VK_TAB: case VK_SPACE: case VK_PRIOR: case VK_NEXT:
             case VK_OEM_PLUS: case VK_OEM_MINUS: case VK_ADD: case VK_SUBTRACT:
             case '0':

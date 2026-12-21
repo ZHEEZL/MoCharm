@@ -128,6 +128,7 @@ from src.ui.model import (
     A_RENAME_APPLY,
     A_RENAME_CLOSE,
     A_FORMAT_DOC,
+    A_QUICK_FIX,
     POPUP_COMPLETE,
     POPUP_HOVER,
     POPUP_RENAME,
@@ -943,6 +944,62 @@ struct App(Movable):
         self.popup_y = py
         host.popup_show(px, py, self.popup_w, self.popup_h)
         self.draw_popup()
+        self.dirty = True
+
+    def _quick_fix(mut self) -> None:
+        # Ctrl+.: apply the compiler's first fix-it for the diagnostic on the
+        # caret line (e.g. "did you mean 'helper'?").
+        if not self.has_tab():
+            return
+        var path = self.tabs[self.active].path
+        if path.byte_length() == 0:
+            return
+        var caret_line = scintilla.line_from_position(scintilla.get_pos()) + 1
+        var best = -1
+        for i in range(len(self.diags)):
+            var d = self.diags[i].copy()
+            if not path_eq(d.path, path):
+                continue
+            if d.fix_text.byte_length() == 0 or d.fix_line <= 0:
+                continue
+            if d.line == caret_line or d.fix_line == caret_line:
+                best = i
+                break
+        if best < 0:
+            self.status_msg = "No quick fix on this line"
+            self.dirty = True
+            return
+        var d = self.diags[best].copy()
+        var text = scintilla.get_text()
+        var lines = split_lines(text)
+        if d.fix_line < 1 or d.fix_line > len(lines) or d.fix_end_line < d.fix_line:
+            self.status_msg = "Quick fix out of range"
+            self.dirty = True
+            return
+        # Convert 1-based line:column spans to byte offsets.
+        var start = 0
+        for li in range(d.fix_line - 1):
+            start += lines[li].byte_length() + 1
+        start += max(0, d.fix_col - 1)
+        var end = 0
+        for li in range(d.fix_end_line - 1):
+            end += lines[li].byte_length() + 1
+        end += max(0, d.fix_end_col - 1)
+        if end < start:
+            end = start
+        if end > text.byte_length():
+            end = text.byte_length()
+        var out = substr(text, 0, start) + d.fix_text + substr(text, end, text.byte_length())
+        scintilla.set_text(out)
+        scintilla.goto_pos(start + d.fix_text.byte_length())
+        self.tabs[self.active].dirty = True
+        self.tabs[self.active].text = out
+        self.refresh_lex()
+        # The fix invalidates the old diagnostics.
+        self.diags = List[Diag]()
+        self._apply_diag_marks()
+        self._update_title()
+        self.status_msg = "Applied fix: " + d.fix_text
         self.dirty = True
 
     def _format_document(mut self) -> None:
@@ -1863,6 +1920,7 @@ struct App(Movable):
             items.append(PopupItem("Find Usages", "Shift+F12", A_FIND_USAGES, 0, ed, 0))
             items.append(PopupItem("Rename Symbol...", "F2", A_RENAME_OPEN, 0, ed, 0))
             items.append(PopupItem("Format Document", "Ctrl+Shift+I", A_FORMAT_DOC, 0, ed, 0))
+            items.append(PopupItem("Quick Fix", "Ctrl+.", A_QUICK_FIX, 0, ed, 0))
         elif which == 2:
             items.append(menu_item("Hide Split Editor" if self.split_on else "Split Editor", "", A_TOGGLE_SPLIT))
             items.append(menu_item("Hide Minimap" if self.minimap_on else "Show Minimap", "", A_TOGGLE_MINIMAP))
@@ -2338,6 +2396,8 @@ struct App(Movable):
             self.close_popup()
         elif action == A_FORMAT_DOC:
             self._format_document()
+        elif action == A_QUICK_FIX:
+            self._quick_fix()
         elif action == A_SEARCH_HIT:
             if arg >= 0 and arg < len(self.search_matches):
                 var m = self.search_matches[arg].copy()
@@ -2963,6 +3023,9 @@ struct App(Movable):
             self._dispatch(A_EXIT, 0)
         elif ctrl and vk == 188:
             self._dispatch(A_SETTINGS, 0)
+        elif ctrl and vk == 190:
+            # Ctrl+.: apply the compiler quick fix on the caret line.
+            self._dispatch(A_QUICK_FIX, 0)
         elif ctrl and (vk == host.VK_OEM_PLUS or vk == 107):
             self._dispatch(A_FONT_UP, 0)
         elif ctrl and (vk == host.VK_OEM_MINUS or vk == 109):

@@ -16,6 +16,41 @@ struct Diag(Movable, Copyable, ImplicitlyCopyable):
     var col: Int
     var severity: Int
     var message: String
+    # First compiler fix-it (JSON "fixIts"): replacement text and its 1-based
+    # start/end line:column span. Empty text / zero end means no fix.
+    var fix_text: String
+    var fix_line: Int
+    var fix_col: Int
+    var fix_end_line: Int
+    var fix_end_col: Int
+
+
+def _parse_fix(line: String) -> Diag:
+    # First compiler fix-it: {"fixIts":[{"end":{"column":C,"line":L},"start":{...},"text":"..."}]}
+    # Returned as a Diag whose path is empty and whose fix_* fields carry the span.
+    var k = str_find(line, "\"fixIts\":[{")
+    if k < 0:
+        return Diag("", 0, 0, 0, "", "", 0, 0, 0, 0)
+    var tail = substr(line, k + 10, line.byte_length())
+    var s = str_find(tail, "\"start\":{")
+    var e = str_find(tail, "\"end\":{")
+    if s < 0 or e < 0:
+        return Diag("", 0, 0, 0, "", "", 0, 0, 0, 0)
+    # The compiler writes "end" before "start"; accept either order.
+    var sseg = ""
+    var eseg = ""
+    if s < e:
+        sseg = substr(tail, s, e)
+        eseg = substr(tail, e, tail.byte_length())
+    else:
+        eseg = substr(tail, e, s)
+        sseg = substr(tail, s, tail.byte_length())
+    var sl = _json_int(sseg, "line")
+    var sc = _json_int(sseg, "column")
+    var el = _json_int(eseg, "line")
+    var ec = _json_int(eseg, "column")
+    var ft = _json_str(tail, "text")
+    return Diag("", sl, sc, 0, "", ft, sl, sc, el, ec)
 
 
 def _find_marker(line: String, marker: String) -> Int:
@@ -107,7 +142,8 @@ def _parse_json_diag(line: String) -> Diag:
         sev = SEV_WARNING
     elif kind == "note" or kind == "remark":
         sev = SEV_NOTE
-    return Diag(path, ln, col, sev, msg)
+    var fx = _parse_fix(line)
+    return Diag(path, ln, col, sev, msg, fx.fix_text, fx.fix_line, fx.fix_col, fx.fix_end_line, fx.fix_end_col)
 
 
 def parse_diagnostics(output: String, cwd: String) -> List[Diag]:
@@ -177,7 +213,7 @@ def parse_diagnostics(output: String, cwd: String) -> List[Diag]:
                         if raw_path.byte_length() > 0:
                             var full = _norm_path(raw_path, cwd)
                             if not str_ends_with(full.lower(), ".exe"):
-                                result.append(Diag(full, line_no, col_no, sev, msg))
+                                result.append(Diag(full, line_no, col_no, sev, msg, "", 0, 0, 0, 0))
         i = j + 1
     return result^
 

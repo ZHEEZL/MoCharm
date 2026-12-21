@@ -144,6 +144,7 @@ comptime A_RENAME_CLOSE = 150
 comptime POPUP_RENAME = 9
 comptime A_FORMAT_DOC = 151
 comptime POPUP_SIG = 10
+comptime A_QUICK_FIX = 152
 
 
 @fieldwise_init

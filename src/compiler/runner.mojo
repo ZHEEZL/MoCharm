@@ -79,9 +79,11 @@ def quote(s: String) -> String:
 
 def run_file_command(sdk_cmd: String, file_path: String) -> String:
     # JSON diagnostics: the parser reads file/line/column/message from them.
+    # The flag must come BEFORE the file: after it, mojo run passes it to the
+    # program as an argument.
     return (
-        "chcp 65001>nul & " + quote(sdk_cmd) + " run " + quote(file_path)
-        + " --diagnostic-format json"
+        "chcp 65001>nul & " + quote(sdk_cmd) + " run --diagnostic-format json "
+        + quote(file_path)
     )
 
 
