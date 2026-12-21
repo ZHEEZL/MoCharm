@@ -1,6 +1,60 @@
 # HANDOFF — moJoJo
 
-State as of 2026-12-21. Read this before touching anything.
+State as of 2026-12-22. Read this before touching anything.
+
+## v0.3 — Code Intelligence (done, commits e67f0bb..436a36c)
+
+- `src/language/index.mojo`: `Symbol(name, kind, path, line, signature, doc)`;
+  `index_project(root)`, `index_file(path)`, `index_text(text, path)` (in-memory buffer),
+  `find_symbol`, `completions(prefix)`, `word_at(text, pos)`. Signatures are cut at the
+  last `:` outside parentheses, so `def add(a: Int, b: Int) -> Int` stays whole.
+- `src/language/format.mojo`: `format_mojo(text)` — whitespace-only formatter (tabs to
+  4 spaces, indent rounded to 4, trailing spaces stripped, blank runs collapsed).
+  The port has NO `mojo format` binary: `mojo format` fails with "unable to resolve
+  Mojo formatter in PATH". Do not wire Ctrl+Shift+I to `mojo format`.
+- `src/language/imports.mojo`: `import_diagnostics(root, path, text)` — unresolved
+  `from x import y` / `import x` become warnings; `std.*`, the project root, its parent
+  (project opened on `src`) and the importing file's folder are resolved.
+- `src/compiler/diagnostics.mojo`: `Diag` now carries `fix_text, fix_line, fix_col,
+  fix_end_line, fix_end_col` from the JSON `fixIts` (the compiler writes `end` before
+  `start`; `_parse_fix` accepts either order). `parse_diagnostics` handles both JSON
+  (ANSI-wrapped) and text lines.
+- `src/compiler/runner.mojo`: `run_file_command` puts `--diagnostic-format json` BEFORE
+  the file — after the file, `mojo run` passes it to the program as an argument.
+  `build_command` appends it after `-o <exe>`. `check_command` exists (unused so far).
+- `src/editor/scintilla.mojo`: `configure_diagnostics(th)`, `clear_diagnostics(len)`,
+  `mark_diagnostic(start, len, severity)` — indicators 0 (error) and 1 (warning),
+  `INDIC_SQUIGGLE`. Constants verified against `build/Scintilla.h`.
+- `src/ui/model.mojo`: `POPUP_RENAME = 9`, `POPUP_SIG = 10`, actions
+  `A_FIND_USAGES = 146`, `A_RENAME_OPEN/FIELD/APPLY/CLOSE = 147..150`,
+  `A_FORMAT_DOC = 151`, `A_QUICK_FIX = 152`.
+- `src/ui/app.mojo`: `_complete_open/_complete_pick/_complete_move/_draw_complete`,
+  `_goto_definition`, `_hover_doc`, `_find_usages`, `_open_rename/_apply_rename/_draw_rename`,
+  `_format_document`, `_sig_after_char/_sig_arg_index/_draw_sig`, `_quick_fix`,
+  `_all_diags`, `_refresh_import_diags`, `_apply_diag_marks`, `_project_root`.
+  `import_diags` is a second list; PROBLEMS, squiggles and click-to-jump use `_all_diags()`.
+- Shortcuts: Ctrl+Space complete, F12 go to definition, Shift+F12 find usages, Ctrl+K hover,
+  F2 rename, Ctrl+Shift+I format, Ctrl+. quick fix. F2, F12, Ctrl+K, Ctrl+I, Ctrl+.
+  are in `mc_is_global_shortcut` (native/mc_gfx.cpp) so Scintilla does not swallow them.
+- `scripts/sendinput.ps1`: `f2`, `period` (0xBE), `comma` (0xBC) added. Sequences are
+  separated by `|`, not commas. A bare `.` is NOT a key name — use `period`.
+- Verified live: autocomplete `parse_diag` -> `parse_diagnostics`; hover card; F12 jumps to
+  `diagnostics.mojo:48`; Shift+F12 lists 5 usages; F2 rename rewrote `helper` -> `compute`
+  in two files on disk; Ctrl+Shift+I formatted a messy buffer; signature card showed
+  `def add(a: Int, b: Int) -> Int` with `arg 1`; JSON diagnostics gave 2 errors and red
+  squiggles in the editor; Ctrl+. replaced `helpr` with `helper`; import analysis showed
+  2 warnings for `nosuch` and `missing.mod` and none for `lib` / `std.collections`.
+
+Known limits in v0.3:
+- The index is a lightweight declaration scanner, not a semantic analyzer. Completions are
+  project symbols by prefix (no type-aware member completion).
+- Rename is whole-word text replacement across the project folder, no scope analysis.
+- Quick fixes only work from the last compile/run diagnostics; no background compile.
+- `mojo format` is unavailable in the port; the built-in formatter is whitespace-only.
+
+Test hygiene: `%APPDATA%\moJoJo\session.cfg` and `recovery\` persist between runs. Delete
+them before a UI test that expects a single tab, or the old tabs come back and input lands
+in the wrong file.
 
 ## What works right now (verified)
 
@@ -72,7 +126,8 @@ State as of 2026-12-21. Read this before touching anything.
 8. **Diagnostics path normalization** (`_norm_path`) prefixes cwd for relative paths; verify with
    paths that contain spaces.
 9. `src/ai`, `src/git`, `src/debugger`, `src/profiler`, `src/plugins`, `src/terminal`,
-   `src/language`, `src/graphics` (only canvas) are empty `__init__.mojo` placeholders.
+   `src/graphics` (only canvas) are empty `__init__.mojo` placeholders.
+   `src/language` is populated (index, format, imports).
 10. Compiler warnings in `src/editor/lexer.mojo` (unused `expect`, deprecated `p[j]`) — harmless,
    clean up when touching the lexer.
 11. `build\demo\hello.mojo` is the scratch demo project (git-ignored) and may contain test edits.

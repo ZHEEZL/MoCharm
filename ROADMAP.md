@@ -51,12 +51,32 @@ Known limits in v0.2:
 - Git clone runs `git clone` into the last project folder; progress is shown in
   the clone dialog, the output panel is not used
 
-## v0.3 — Code Intelligence
+## v0.3 — Code Intelligence (done)
 
-- Autocomplete, signature help, hover docs
-- Go to definition, find usages, rename
-- Project index, import analysis, formatting
-- Inline diagnostics and quick fixes
+- Project symbol index (`src/language/index.mojo`): def/fn/struct/trait/alias/var/let
+  with full signature and docstring; parses the buffer, not just the saved file
+- Autocomplete (Ctrl+Space): popup with kind, name and signature; Up/Down, Enter/Tab
+  accept, Esc dismiss
+- Signature help: typing `(` after a function name shows its signature and the
+  current argument index; `,` advances it, `)` or Enter closes the card
+- Hover docs (Ctrl+K): signature, file:line and docstring of the symbol under the caret
+- Go to definition (F12); find usages (Shift+F12) in the SEARCH panel
+- Rename symbol (F2): whole-word rename across the project folder, open tabs reloaded
+- Format document (Ctrl+Shift+I): conservative whitespace formatter
+  (`src/language/format.mojo`); the port ships no `mojo format` binary
+- Compiler diagnostics parsed from `--diagnostic-format json` (file/line/column/message
+  and the first fix-it), with the text format kept as a fallback
+- Inline diagnostics: error/warning squiggles in the editor (Scintilla indicators 0/1)
+- Quick fix (Ctrl+.): applies the compiler's fix-it for the diagnostic on the caret line
+- Import analysis (`src/language/imports.mojo`): unresolved project imports are listed
+  as warnings in PROBLEMS; `std.*` and the parent of the project root are resolved
+
+Known limits in v0.3:
+- The analyzer is a lightweight index, not a semantic compiler front end: completions
+  are project symbols by prefix, not type-aware member completion
+- Rename is whole-word text replacement across the project folder (no scope analysis)
+- The formatter only normalises whitespace (indent, trailing spaces, blank runs)
+- Quick fixes come from the last compile/run; there is no background compile
 
 ## v0.4 — Developer Tools
 
