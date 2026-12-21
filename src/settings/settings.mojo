@@ -19,6 +19,7 @@ struct Settings(Movable, Copyable, ImplicitlyCopyable):
     var config: Int
     var window_w: Int
     var window_h: Int
+    var recent: String  # recent project folders, one per line, most recent first
 
 
 def default_settings() -> Settings:
@@ -34,6 +35,7 @@ def default_settings() -> Settings:
         config=0,
         window_w=0,
         window_h=0,
+        recent="",
     )
 
 
@@ -94,7 +96,43 @@ def load_settings() -> Settings:
             s.window_w = _to_int(val)
         elif key == "window_h":
             s.window_h = _to_int(val)
+        elif key == "recent":
+            s.recent = val
     return s
+
+
+def recent_list(s: Settings) -> List[String]:
+    # Stored as one line, entries separated by "|" (paths never contain it).
+    var out = List[String]()
+    if s.recent.byte_length() == 0:
+        return out^
+    var start = 0
+    var n = s.recent.byte_length()
+    for k in range(n + 1):
+        if k == n or Int(s.recent.unsafe_ptr()[k]) == 124:
+            var p = str_strip(substr(s.recent, start, k))
+            if p.byte_length() > 0:
+                out.append(p)
+            start = k + 1
+    return out^
+
+
+def recent_add(mut s: Settings, path: String) -> None:
+    # Most recent first, no duplicates (case-insensitive), capped at 10.
+    var cur = recent_list(s)
+    var out = List[String]()
+    out.append(path)
+    for k in range(len(cur)):
+        if cur[k].lower() != path.lower():
+            out.append(cur[k])
+    while len(out) > 10:
+        _ = out.pop()
+    var joined = String()
+    for k in range(len(out)):
+        if k > 0:
+            joined += "|"
+        joined += out[k]
+    s.recent = joined
 
 
 def save_settings(s: Settings) -> None:
@@ -110,6 +148,7 @@ def save_settings(s: Settings) -> None:
     out += "config=" + String(s.config) + "\n"
     out += "window_w=" + String(s.window_w) + "\n"
     out += "window_h=" + String(s.window_h) + "\n"
+    out += "recent=" + s.recent + "\n"
     _ = host.fs_write(settings_file(), out)
 
 

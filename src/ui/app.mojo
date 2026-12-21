@@ -99,6 +99,14 @@ from src.ui.model import (
     A_EOL_TOGGLE,
     A_TOGGLE_SPLIT,
     A_TOGGLE_MINIMAP,
+    A_START_RECENT,
+    A_START_TEMPLATE,
+    A_START_CLONE,
+    A_START_SDK,
+    A_CLONE_FIELD,
+    A_CLONE_APPLY,
+    A_CLONE_CLOSE,
+    POPUP_CLONE,
     Tab,
     Hit,
     PopupItem,
@@ -125,6 +133,7 @@ from src.core.util import (
     substr,
     str_find,
     str_strip,
+    str_ends_with,
     bytes_to_string,
     utf8_append,
     utf8_pop,
@@ -138,6 +147,8 @@ from src.settings.settings import (
     save_settings,
     load_session,
     save_session,
+    recent_list,
+    recent_add,
     Session,
 )
 from src.workspace.project import Project, TreeRow
@@ -150,11 +161,13 @@ from src.compiler.runner import (
     kill_job,
     run_file_command,
     build_command,
+    clone_command,
     copy_runtime_dlls,
     quote,
     JOB_NONE,
     JOB_RUN_FILE,
     JOB_BUILD,
+    JOB_CLONE,
     JOB_RUN_EXE,
 )
 from src.compiler.diagnostics import (
@@ -274,6 +287,10 @@ struct App(Movable):
     var find_msg: String
     var goto_text: String
     var goto_msg: String
+    var clone_text: String
+    var clone_msg: String
+    var clone_busy: Bool
+    var clone_target: String
     var tab_drag_idx: Int
     var tab_drag_x: Int
     var tab_drag_active: Bool
@@ -293,6 +310,14 @@ struct App(Movable):
     var minimap_w: Int
     var minimap_h: Int
     var minimap_visible: Bool
+    var welcome_on: Bool
+    var welcome_w: Int
+    var welcome_h: Int
+    var welcome_hits: List[Hit]
+    var welcome_hot: Int
+    var welcome_mx: Int
+    var welcome_my: Int
+    var welcome_drawing: Bool
 
     def __init__(out self, st: Settings, sdk: Sdk):
         self.settings = st.copy()
@@ -360,6 +385,10 @@ struct App(Movable):
         self.find_msg = ""
         self.goto_text = ""
         self.goto_msg = ""
+        self.clone_text = ""
+        self.clone_msg = ""
+        self.clone_busy = False
+        self.clone_target = ""
         self.tab_drag_idx = -1
         self.tab_drag_x = 0
         self.tab_drag_active = False
@@ -379,6 +408,14 @@ struct App(Movable):
         self.minimap_w = -1
         self.minimap_h = -1
         self.minimap_visible = False
+        self.welcome_on = False
+        self.welcome_w = 0
+        self.welcome_h = 0
+        self.welcome_hits = List[Hit]()
+        self.welcome_hot = -1
+        self.welcome_mx = -1
+        self.welcome_my = -1
+        self.welcome_drawing = False
 
     # ------------------------------------------------------------------ state
 
@@ -639,10 +676,135 @@ struct App(Movable):
         self.project = Project(r, List[String](), List[TreeRow]())
         self.project.refresh()
         self.settings.last_project = r
+        recent_add(self.settings, r)
+        save_settings(self.settings)
         self.sidebar_open = True
         self.status_msg = "Opened folder " + self.project.name()
         self.dirty = True
         self._save_session_state()
+        # A project is open now: switch from the welcome window to the IDE.
+        if self.welcome_on:
+            self._hide_welcome()
+
+    # ------------------------------------------------------------ start screen
+
+    def _create_project(mut self, template: Int) -> None:
+        # Template 0 = Hello World, 1 = Benchmark, 2 = Package (lib + main).
+        var buf = List[Byte](length=4096, fill=0)
+        var parent = host.dialog_pick_folder("Choose a folder for the new project", self.settings.last_project, buf)
+        if parent.byte_length() == 0:
+            return
+        var name = "hello-mojo"
+        if template == 1:
+            name = "bench-mojo"
+        elif template == 2:
+            name = "pkg-mojo"
+        var root = join(parent, name)
+        if not host.fs_mkdirs(root):
+            host.msgbox("New project", "Could not create:\n" + root)
+            return
+        var main_src = String()
+        if template == 0:
+            main_src = "def main():\n    print(\"Hello, Mojo!\")\n"
+        elif template == 1:
+            main_src = (
+                "from std.time import perf_counter_ns\n\n\n"
+                + "def main():\n"
+                + "    var t0 = perf_counter_ns()\n"
+                + "    var total = 0\n"
+                + "    for i in range(1_000_000):\n"
+                + "        total += i\n"
+                + "    var dt = perf_counter_ns() - t0\n"
+                + "    print(\"sum =\", total)\n"
+                + "    print(\"elapsed ms =\", dt / 1_000_000)\n"
+            )
+        else:
+            main_src = (
+                "from .lib import add\n\n\n"
+                + "def main():\n"
+                + "    print(\"2 + 3 =\", add(2, 3))\n"
+            )
+            _ = host.fs_write(join(root, "lib.mojo"), "def add(a: Int, b: Int) -> Int:\n    return a + b\n")
+        _ = host.fs_write(join(root, "main.mojo"), main_src)
+        self._set_project(root)
+        self.open_path(join(root, "main.mojo"))
+        self.status_msg = "Created project " + name
+
+    def _open_recent(mut self, path: String) -> None:
+        if not host.fs_is_dir(path):
+            host.msgbox("Recent project", "Folder no longer exists:\n" + path)
+            return
+        self._set_project(path)
+
+    def _open_clone(mut self) -> None:
+        if self.popup_kind > 0:
+            host.popup_hide()
+        self.clone_text = ""
+        self.clone_msg = ""
+        self.clone_busy = False
+        self.popup_hot = -1
+        self.popup_kind = POPUP_CLONE
+        self.popup_w = 460
+        self.popup_h = 160
+        self.popup_x = max(0, (self.w - self.popup_w) // 2)
+        self.popup_y = max(0, (self.h - self.popup_h) // 2)
+        host.popup_show(self.popup_x, self.popup_y, self.popup_w, self.popup_h)
+        host.focus_main()
+        self.draw_popup()
+        self.dirty = True
+
+    def _apply_clone(mut self) -> None:
+        var url = str_strip(self.clone_text)
+        if url.byte_length() == 0:
+            self.clone_msg = "Enter a repository URL"
+            self.dirty = True
+            self.draw_popup()
+            return
+        if self.job_active():
+            self.clone_msg = "A process is already running"
+            self.dirty = True
+            self.draw_popup()
+            return
+        # Target folder: last path segment of the URL, without ".git".
+        var tail = url
+        var slash = -1
+        for k in range(tail.byte_length()):
+            if Int(tail.unsafe_ptr()[k]) == 47 or Int(tail.unsafe_ptr()[k]) == 92:
+                slash = k
+        if slash >= 0:
+            tail = substr(tail, slash + 1, tail.byte_length())
+        if str_ends_with(tail.lower(), ".git"):
+            tail = substr(tail, 0, tail.byte_length() - 4)
+        if tail.byte_length() == 0:
+            tail = "repo"
+        var base = self.settings.last_project
+        if base.byte_length() == 0:
+            base = host.fs_config_dir()
+        var target = join(base, tail)
+        if host.fs_exists(target):
+            self.clone_msg = "Folder already exists: " + target
+            self.dirty = True
+            self.draw_popup()
+            return
+        self.clone_target = target
+        self.clone_busy = True
+        self.clone_msg = "Cloning into " + target + "..."
+        self.job = start_job(JOB_CLONE, "Cloning " + tail, clone_command(url, target), base)
+        self._start_panel()
+        self.animating = self.job_active()
+        host.set_animating(self.animating)
+        self.dirty = True
+        self.draw_popup()
+        if self.job.done:
+            self._on_job_finished()
+
+    def _open_sdk_setup(mut self) -> None:
+        # Reuse the Settings dialog: the SDK path field is the first field.
+        self.open_settings_dialog()
+        self.field_focus = 1
+        self.status_msg = "Set the Mojo SDK path (mojo.cmd) and press Apply"
+        self.dirty = True
+        self.draw_popup()
 
     def _load_file_tab(mut self, path: String) -> Int:
         var full = self._abs_path(path)
@@ -664,6 +826,8 @@ struct App(Movable):
         self.activate(idx)
         self.status_msg = "Opened " + file_name(path)
         self._save_session_state()
+        if self.welcome_on:
+            self._hide_welcome()
 
     def _deactivate_active(mut self) -> None:
         if not self.has_tab():
@@ -711,6 +875,8 @@ struct App(Movable):
         self.tabs.append(Tab("", name, "", False, 1, 1, 0, 0, True, 0, 0))
         self.activate(len(self.tabs) - 1)
         self.status_msg = "New file " + name
+        if self.welcome_on:
+            self._hide_welcome()
         self.dirty = True
 
     def _active_text(self) -> String:
@@ -820,6 +986,8 @@ struct App(Movable):
             self.want_sci_focus = False
             self._update_title()
             self._save_session_state()
+            # Last tab closed: back to the welcome window, like PyCharm.
+            self._show_welcome()
             self.dirty = True
             return
         var na = idx
@@ -900,6 +1068,19 @@ struct App(Movable):
         elif kind == JOB_RUN_EXE:
             self.job.output += "\n[MoCharm] Built executable exited with code " + String(code) + "\n"
             self.status_msg = "Built executable exited (" + String(code) + ")"
+        elif kind == JOB_CLONE:
+            self.clone_busy = False
+            if code == 0 and host.fs_is_dir(self.clone_target):
+                var target = self.clone_target
+                self.clone_msg = "Cloned into " + target
+                self.close_popup()
+                self._set_project(target)
+                self.status_msg = "Cloned " + target
+            else:
+                self.clone_msg = "git clone failed (exit code " + String(code) + ")"
+                self.status_msg = "Clone failed"
+                if self.popup_kind == POPUP_CLONE:
+                    self.draw_popup()
         self.animating = False
         host.set_animating(False)
         self.dirty = True
@@ -1510,6 +1691,23 @@ struct App(Movable):
             self.minimap_on = not self.minimap_on
             self.status_msg = "Minimap: on" if self.minimap_on else "Minimap: off"
             self.dirty = True
+        elif action == A_START_RECENT:
+            var rec = recent_list(self.settings)
+            if arg >= 0 and arg < len(rec):
+                self._open_recent(rec[arg])
+        elif action == A_START_TEMPLATE:
+            self._create_project(arg)
+        elif action == A_START_CLONE:
+            self._open_clone()
+        elif action == A_START_SDK:
+            self._open_sdk_setup()
+        elif action == A_CLONE_FIELD:
+            self.dirty = True
+            self.draw_popup()
+        elif action == A_CLONE_APPLY:
+            self._apply_clone()
+        elif action == A_CLONE_CLOSE:
+            self.close_popup()
 
     def _toggle_eol(mut self) -> None:
         if not self.has_tab():
@@ -1804,6 +2002,17 @@ struct App(Movable):
                 self.dirty = True
                 self.draw_popup()
             return
+        if self.popup_kind == POPUP_CLONE:
+            if vk == host.VK_ESCAPE:
+                self.close_popup()
+            elif vk == host.VK_RETURN:
+                self._apply_clone()
+            elif vk == host.VK_BACK:
+                self.clone_text = utf8_pop(self.clone_text)
+                self.clone_msg = ""
+                self.dirty = True
+                self.draw_popup()
+            return
         if vk == host.VK_ESCAPE:
             self.close_popup()
         elif vk == host.VK_RETURN:
@@ -1829,6 +2038,13 @@ struct App(Movable):
                 self.draw_popup()
 
     def _on_char(mut self, cp: Int) -> None:
+        if self.popup_kind == POPUP_CLONE:
+            if cp >= 32 and cp != 127:
+                self.clone_text = utf8_append(self.clone_text, cp)
+                self.clone_msg = ""
+                self.dirty = True
+                self.draw_popup()
+            return
         if self.popup_kind == POPUP_GOTO:
             if cp >= 48 and cp <= 57:
                 self.goto_text = utf8_append(self.goto_text, cp)
@@ -2010,6 +2226,26 @@ struct App(Movable):
 
     def _on_event(mut self, ev: List[Int32]) -> None:
         var t = Int(ev[0])
+        # Events from the welcome window carry surface 2.
+        if Int(ev[7]) == 2:
+            if t == host.EV_MOUSE_MOVE:
+                self.welcome_mx = Int(ev[1])
+                self.welcome_my = Int(ev[2])
+                var wi = find_hit(self.welcome_hits, self.welcome_mx, self.welcome_my)
+                if wi != self.welcome_hot:
+                    self.welcome_hot = wi
+                    self._draw_welcome()
+            elif t == host.EV_MOUSE_DOWN:
+                self._welcome_mouse_down(Int(ev[1]), Int(ev[2]), Int(ev[3]))
+            elif t == host.EV_MOUSE_LEAVE:
+                if self.welcome_hot >= 0:
+                    self.welcome_hot = -1
+                    self._draw_welcome()
+            elif t == host.EV_RESIZE:
+                self._draw_welcome()
+            elif t == host.EV_QUIT:
+                self._request_quit()
+            return
         if t == host.EV_MOUSE_MOVE:
             if Int(ev[7]) == 1:
                 self._popup_mouse_move(Int(ev[1]), Int(ev[2]))
@@ -2155,7 +2391,10 @@ struct App(Movable):
                 icons.draw_icon(c, icon, x + 16, y + h // 2, 13, fg)
                 tx = x + 28
             c.text(label, tx, y, w - (tx - x) - 8, h, 12.5, 500, fg, LEFT | VCENTER | ELLIPSIS)
-        self.hits.append(Hit(x, y, w, h, action, arg))
+        if self.welcome_drawing:
+            self.welcome_hits.append(Hit(x, y, w, h, action, arg))
+        else:
+            self.hits.append(Hit(x, y, w, h, action, arg))
 
     def _place_sci(mut self, x: Int, y: Int, w: Int, h: Int) -> None:
         host.sci_target(0)
@@ -2233,6 +2472,17 @@ struct App(Movable):
 
     def _write_ui_dump(self) -> None:
         var out = String()
+        if self.welcome_on and self.welcome_w > 0:
+            # Welcome window is the active surface: dump its geometry and hits.
+            out += "welcome " + String(self.welcome_w) + " " + String(self.welcome_h) + "\n"
+            for k in range(len(self.welcome_hits)):
+                var h = self.welcome_hits[k].copy()
+                out += (
+                    String(h.action) + " " + String(h.arg) + " " + String(h.x) + " "
+                    + String(h.y) + " " + String(h.w) + " " + String(h.h) + "\n"
+                )
+            _ = host.fs_write(self.dump_path, out)
+            return
         out += "window " + String(self.w) + " " + String(self.h) + "\n"
         if self.sci_visible:
             out += (
@@ -2640,39 +2890,8 @@ struct App(Movable):
             ed_w = 120
             ed_x = self.w - ed_w
         if len(self.tabs) == 0:
-            # start screen over full editor area
-            var top0 = body_top
-            var bot0 = body_bottom
-            c.rect(ed_x, top0, ed_w, bot0 - top0, th.editor_bg)
-            var cx = ed_x + ed_w // 2
-            var mid = (top0 + bot0) // 2
-            var cy0 = mid - 130
-            icons.logo(c, cx, cy0, 58, th.accent, th.accent_fg)
-            c.text("MoCharm", ed_x, cy0 + 38, ed_w, 36, 26.0, 700, th.text, CENTER | VCENTER)
-            c.text("A native Mojo IDE for Windows", ed_x, cy0 + 74, ed_w, 22, 13.5, 400, th.text_soft, CENTER | VCENTER)
-            var bw1 = 126
-            var bw2 = 134
-            var bw3 = 144
-            var gap = 10
-            var total_w = bw1 + bw2 + bw3 + gap * 2
-            if ed_w >= total_w + 40:
-                var bxx = cx - total_w // 2
-                var byy = cy0 + 114
-                self._btn(c, bxx, byy, bw1, 34, A_START_NEW, 0, "New File", icons.ICON_NEW, 1, True)
-                bxx += bw1 + gap
-                self._btn(c, bxx, byy, bw2, 34, A_START_OPEN, 0, "Open File...", icons.ICON_OPEN, 0, True)
-                bxx += bw2 + gap
-                self._btn(c, bxx, byy, bw3, 34, A_START_FOLDER, 0, "Open Folder...", icons.ICON_FOLDER, 0, True)
-            else:
-                var bxx = cx - 110
-                var byy = cy0 + 110
-                self._btn(c, bxx, byy, 220, 32, A_START_NEW, 0, "New File", icons.ICON_NEW, 1, True)
-                self._btn(c, bxx, byy + 40, 220, 32, A_START_OPEN, 0, "Open File...", icons.ICON_OPEN, 0, True)
-                self._btn(c, bxx, byy + 80, 220, 32, A_START_FOLDER, 0, "Open Folder...", icons.ICON_FOLDER, 0, True)
-            var hint_y = cy0 + 166
-            c.text("Ctrl+N  New     Ctrl+O  Open     F5  Run     Ctrl+B  Build     F1  About", ed_x + 20, hint_y, ed_w - 40, 22, 11.5, 400, th.text_dim, CENTER | VCENTER | ELLIPSIS)
-            if not self.sdk.found or not self.sdk.runtime_found:
-                _ = hint_y
+            # No project open: the welcome window (surface 2) is the entry point.
+            # The main window is hidden in that state.
             self._place_sci(ed_x, ed_sci_y, ed_w, ed_sci_h)
         else:
             # tab bar
@@ -3005,6 +3224,8 @@ struct App(Movable):
             self._draw_about(c, pw, ph)
         elif self.popup_kind == POPUP_GOTO:
             self._draw_goto(c, pw, ph)
+        elif self.popup_kind == POPUP_CLONE:
+            self._draw_clone(c, pw, ph)
         host.frame_end(1)
         if self.dump_path.byte_length() > 0:
             self._write_ui_dump()
@@ -3104,6 +3325,172 @@ struct App(Movable):
         self._pbtn(c, 20, ph - 38, 84, 26, A_GOTO_CLOSE, 0, "Cancel", 0, False)
         self._pbtn(c, pw - 104, ph - 38, 84, 26, A_GOTO_APPLY, 0, "Go", 1, False)
 
+    # ------------------------------------------------------- welcome window
+
+    def _show_welcome(mut self) -> None:
+        # PyCharm-style: the welcome screen is its own window. It is shown when
+        # no project/tab is open; the main IDE window stays hidden until one is.
+        if not self.welcome_on:
+            if not host.welcome_create("MoCharm", 820, 560):
+                return
+            self.welcome_on = True
+        host.welcome_show(True)
+        host.main_show(False)
+        self._draw_welcome()
+        self.dirty = True
+
+    def _hide_welcome(mut self) -> None:
+        if self.welcome_on:
+            host.welcome_show(False)
+        host.main_show(True)
+        self.dirty = True
+
+    def _draw_welcome(mut self) -> None:
+        if not self.welcome_on:
+            return
+        var buf = List[Int32](length=2, fill=0)
+        host.welcome_client_size(buf)
+        self.welcome_w = Int(buf[0])
+        self.welcome_h = Int(buf[1])
+        if self.welcome_w <= 0 or self.welcome_h <= 0:
+            return
+        self.welcome_hits = List[Hit]()
+        var th = self.theme.copy()
+        host.frame_begin(2)
+        host.set_surface_bg(2, th.bg)
+        var c = Canvas(2, th)
+        c.rect(0, 0, self.welcome_w, self.welcome_h, th.bg)
+        # _draw_start_screen appends hit regions to self.hits; while the welcome
+        # window is being drawn, collect them into welcome_hits instead.
+        self.welcome_drawing = True
+        self._draw_start_screen(c, 0, 0, self.welcome_w, self.welcome_h)
+        self.welcome_drawing = False
+        host.frame_end(2)
+        if self.dump_path.byte_length() > 0:
+            self._write_ui_dump()
+
+    def _welcome_mouse_down(mut self, x: Int, y: Int, btn: Int) -> None:
+        if btn != 0:
+            return
+        var idx = find_hit(self.welcome_hits, x, y)
+        if idx < 0:
+            return
+        var h = self.welcome_hits[idx].copy()
+        if h.action != A_NONE:
+            self._dispatch(h.action, h.arg)
+
+    def _draw_start_screen(mut self, c: Canvas, x: Int, y: Int, w: Int, h: Int) -> None:
+        var th = self.theme.copy()
+        c.rect(x, y, w, h, th.editor_bg)
+        # Header: logo + title, centred near the top.
+        var cx = x + w // 2
+        var hy = y + 28
+        icons.logo(c, cx, hy, 44, th.accent, th.accent_fg)
+        c.text("MoCharm", x, hy + 26, w, 30, 22.0, 700, th.text, CENTER | VCENTER)
+        c.text("A native Mojo IDE for Windows", x, hy + 56, w, 20, 12.5, 400, th.text_soft, CENTER | VCENTER)
+        # Two columns: actions on the left, recent projects on the right.
+        var col_gap = 28
+        var col_w = min(360, (w - col_gap - 80) // 2)
+        if col_w < 200:
+            col_w = max(160, (w - 40) // 2)
+        var left_x = cx - col_w - col_gap // 2
+        var right_x = cx + col_gap // 2
+        var top = hy + 92
+        var row_h = 34
+        var gap = 8
+        # --- left column: actions
+        var ly = top
+        c.text("START", left_x, ly, col_w, 16, 10.5, 700, th.text_dim, LEFT | VCENTER)
+        ly += 22
+        self._btn(c, left_x, ly, col_w, row_h, A_START_NEW, 0, "New File", icons.ICON_NEW, 1, True)
+        ly += row_h + gap
+        self._btn(c, left_x, ly, col_w, row_h, A_START_OPEN, 0, "Open File...", icons.ICON_OPEN, 0, True)
+        ly += row_h + gap
+        self._btn(c, left_x, ly, col_w, row_h, A_START_FOLDER, 0, "Open Folder...", icons.ICON_FOLDER, 0, True)
+        ly += row_h + gap
+        self._btn(c, left_x, ly, col_w, row_h, A_START_CLONE, 0, "Clone Git Repository...", icons.ICON_TERMINAL, 0, True)
+        ly += row_h + gap
+        self._btn(c, left_x, ly, col_w, row_h, A_START_SDK, 0, "Configure Mojo SDK...", icons.ICON_GEAR, 0, True)
+        ly += row_h + 16
+        # --- templates
+        c.text("NEW PROJECT FROM TEMPLATE", left_x, ly, col_w, 16, 10.5, 700, th.text_dim, LEFT | VCENTER)
+        ly += 22
+        self._btn(c, left_x, ly, col_w, row_h, A_START_TEMPLATE, 0, "Hello World", icons.ICON_FILE, 0, True)
+        ly += row_h + gap
+        self._btn(c, left_x, ly, col_w, row_h, A_START_TEMPLATE, 1, "Benchmark", icons.ICON_FILE, 0, True)
+        ly += row_h + gap
+        self._btn(c, left_x, ly, col_w, row_h, A_START_TEMPLATE, 2, "Package (lib + main)", icons.ICON_FOLDER, 0, True)
+        # --- right column: recent projects
+        var ry = top
+        c.text("RECENT PROJECTS", right_x, ry, col_w, 16, 10.5, 700, th.text_dim, LEFT | VCENTER)
+        ry += 22
+        var rec = recent_list(self.settings)
+        if len(rec) == 0:
+            c.text("No recent projects yet.", right_x, ry, col_w, 22, 12.0, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
+        else:
+            var shown = 0
+            for k in range(len(rec)):
+                if shown >= 6 or ry + 30 > y + h - 40:
+                    break
+                var p = rec[k]
+                var hov = self.hot >= 0 and self.mx >= right_x and self.mx < right_x + col_w and self.my >= ry and self.my < ry + 30
+                c.rect(right_x, ry, col_w, 30, th.hover if hov else th.surface, 6)
+                c.outline(right_x, ry, col_w, 30, th.border, 6)
+                c.text(file_name(p), right_x + 10, ry, col_w - 20, 18, 12.5, 500, th.text, LEFT | VCENTER | ELLIPSIS)
+                c.text(p, right_x + 10, ry + 14, col_w - 20, 14, 10.5, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
+                if self.welcome_drawing:
+                    self.welcome_hits.append(Hit(right_x, ry, col_w, 30, A_START_RECENT, k))
+                else:
+                    self.hits.append(Hit(right_x, ry, col_w, 30, A_START_RECENT, k))
+                ry += 36
+                shown += 1
+        # --- SDK status line at the bottom
+        var sdk_txt = "Mojo SDK: not found"
+        var sdk_col = th.error
+        if self.sdk.found and self.sdk.runtime_found:
+            sdk_txt = "Mojo SDK: " + self.sdk.mojo_cmd
+            sdk_col = th.success
+        elif self.sdk.found:
+            sdk_txt = "Mojo SDK: " + self.sdk.mojo_cmd + " (runtime DLLs missing)"
+            sdk_col = th.warning
+        c.text(sdk_txt, x + 20, y + h - 28, w - 40, 20, 11.0, 400, sdk_col, CENTER | VCENTER | ELLIPSIS)
+
+    def _draw_clone(mut self, c: Canvas, pw: Int, ph: Int) -> None:
+        var th = self.theme.copy()
+        c.rect(0, 0, pw, ph, th.panel_alt, 10)
+        c.outline(0, 0, pw, ph, th.border, 10)
+        c.text("Clone Git Repository", 20, 12, pw - 60, 26, 14.0, 700, th.text, LEFT | VCENTER)
+        var hovx = self.popup_hot == len(self.popup_hits)
+        c.rect(pw - 38, 13, 24, 24, th.hover if hovx else th.panel_alt, 5)
+        icons.draw_icon(c, icons.ICON_CLOSE, pw - 26, 25, 11, th.text if hovx else th.text_soft)
+        self.popup_hits.append(Hit(pw - 38, 13, 24, 24, A_CLONE_CLOSE, 0))
+        var fx = 20
+        var fy = 46
+        var fw = pw - 40
+        var fh = 30
+        c.rect(fx, fy, fw, fh, th.editor_bg, 6)
+        c.outline(fx, fy, fw, fh, th.accent, 6)
+        if self.clone_text.byte_length() == 0:
+            c.text("https://github.com/user/repo.git", fx + 9, fy, fw - 18, fh, 12.5, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
+        else:
+            c.text(self.clone_text, fx + 9, fy, fw - 18, fh, 12.5, 400, th.text, LEFT | VCENTER | ELLIPSIS)
+        if not self.clone_busy:
+            var tw = c.text_w(self.clone_text, 12.5, 400)
+            var cx = fx + 9 + tw + 1
+            if cx > fx + fw - 12:
+                cx = fx + fw - 12
+            if (self.frame_no // 30) % 2 == 0:
+                c.rect(cx, fy + 6, 2, fh - 12, th.accent, 1)
+        self.popup_hits.append(Hit(fx, fy, fw, fh, A_CLONE_FIELD, 0))
+        var hint = "Clones into the last project folder (or the config folder)."
+        var hc = th.text_dim
+        if self.clone_msg.byte_length() > 0:
+            hint = self.clone_msg
+            hc = th.accent if self.clone_busy else th.warning
+        c.text(hint, 20, 82, pw - 40, 18, 11.0, 400, hc, LEFT | VCENTER | ELLIPSIS)
+        self._pbtn(c, 20, ph - 38, 84, 26, A_CLONE_CLOSE, 0, "Cancel", 0, False)
+        self._pbtn(c, pw - 104, ph - 38, 84, 26, A_CLONE_APPLY, 0, "Clone", 1, False)
+
     def _draw_about(mut self, c: Canvas, pw: Int, ph: Int) -> None:
         var th = self.theme.copy()
         c.rect(0, 0, pw, ph, th.panel_alt, 10)
@@ -3142,4 +3529,10 @@ def run_app() raises:
     app.reconfigure_editor()
     app._restore_session()
     app._open_cli()
+    # PyCharm-style: no project/tab open -> the separate welcome window is the
+    # entry point; the IDE window stays hidden until something is opened.
+    if len(app.tabs) == 0:
+        app._show_welcome()
+    else:
+        host.main_show(True)
     app.loop()

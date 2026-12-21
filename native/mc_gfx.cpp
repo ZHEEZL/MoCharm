@@ -422,6 +422,34 @@ static LRESULT CALLBACK popup_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             mc_push_event(EV_MOUSE_UP, mc_logical(GET_X_LPARAM(l)), mc_logical(GET_Y_LPARAM(l)), btn, 1, mc_mods_mouse(w), 0, 1);
             return 0;
         }
+        // Keyboard may land on the popup window (it can hold the foreground
+        // while a dialog is open). Forward it to the same event queue so the
+        // dialog's text field still receives typing.
+        case WM_KEYDOWN: {
+            mc_track_mods((int)w, true);
+            mc_push_event(EV_KEY_DOWN, 0, 0, (int)w, mc_mods_key(), 0, 0, 0);
+            return 0;
+        }
+        case WM_KEYUP: {
+            mc_track_mods((int)w, false);
+            mc_push_event(EV_KEY_UP, 0, 0, (int)w, mc_mods_key(), 0, 0, 0);
+            return 0;
+        }
+        case WM_SYSKEYDOWN: {
+            int vk = (int)w;
+            mc_track_mods(vk, true);
+            if (vk == VK_SPACE) return 0;
+            mc_push_event(EV_KEY_DOWN, 0, 0, vk, mc_mods_key(), 0, 0, 0);
+            return 0;
+        }
+        case WM_SYSKEYUP:
+            mc_track_mods((int)w, false);
+            return 0;
+        case WM_CHAR: {
+            wchar_t ch = (wchar_t)w;
+            mc_push_event(EV_CHAR, 0, 0, (int)ch, 0, 0, 0, 0);
+            return 0;
+        }
         case WM_CLOSE: return 0;
     }
     return DefWindowProcW(h, m, w, l);
@@ -573,11 +601,87 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 
+// ---------------------------------------------------------------------------
+// Welcome window (separate top-level window, surface 2)
+// ---------------------------------------------------------------------------
+static LRESULT CALLBACK welcome_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            BeginPaint(h, &ps);
+            replay(2, h);
+            EndPaint(h, &ps);
+            return 0;
+        }
+        case WM_ERASEBKGND: return 1;
+        case WM_SIZE: {
+            UINT dpi = GetDpiForWindow(h);
+            if (dpi == 0) dpi = 96;
+            g.scale = (float)dpi / 96.0f;
+            if (g.rt[2]) g.rt[2]->SetDpi(96.0f * g.scale, 96.0f * g.scale);
+            mc_push_event(EV_RESIZE, 0, 0, mc_logical((int)LOWORD(l)), mc_logical((int)HIWORD(l)), (int)dpi, 0, 2);
+            return 0;
+        }
+        case WM_DPICHANGED: {
+            g.scale = (float)HIWORD(w) / 96.0f;
+            RECT* r = (RECT*)l;
+            if (r) SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+            return 0;
+        }
+        case WM_SETCURSOR: SetCursor(cursor_for(g.cursorType)); return TRUE;
+        case WM_MOUSEMOVE: {
+            TRACKMOUSEEVENT tme{};
+            tme.cbSize = sizeof(tme);
+            tme.dwFlags = TME_LEAVE;
+            tme.hwndTrack = h;
+            TrackMouseEvent(&tme);
+            mc_push_event(EV_MOUSE_MOVE, mc_logical(GET_X_LPARAM(l)), mc_logical(GET_Y_LPARAM(l)),
+                          mc_mods_mouse(w), (int)(w & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON)), 0, 0, 2);
+            return 0;
+        }
+        case WM_MOUSELEAVE: mc_push_event(EV_MOUSE_LEAVE, 0, 0, 0, 0, 0, 0, 2); return 0;
+        case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: {
+            SetFocus(h);
+            mc_push_event(EV_MOUSE_DOWN, mc_logical(GET_X_LPARAM(l)), mc_logical(GET_Y_LPARAM(l)), 0, 1, mc_mods_mouse(w), 0, 2);
+            return 0;
+        }
+        case WM_LBUTTONUP: {
+            mc_push_event(EV_MOUSE_UP, mc_logical(GET_X_LPARAM(l)), mc_logical(GET_Y_LPARAM(l)), 0, 1, mc_mods_mouse(w), 0, 2);
+            return 0;
+        }
+        case WM_KEYDOWN: {
+            mc_track_mods((int)w, true);
+            mc_push_event(EV_KEY_DOWN, 0, 0, (int)w, mc_mods_key(), 0, 0, 2);
+            return 0;
+        }
+        case WM_KEYUP: {
+            mc_track_mods((int)w, false);
+            mc_push_event(EV_KEY_UP, 0, 0, (int)w, mc_mods_key(), 0, 0, 2);
+            return 0;
+        }
+        case WM_CHAR: {
+            mc_push_event(EV_CHAR, 0, 0, (int)w, 0, 0, 0, 2);
+            return 0;
+        }
+        case WM_CLOSE: {
+            // Closing the welcome window exits the app (nothing else is open).
+            mc_push_event(EV_QUIT, 0, 0, 0, 0, 0, 0, 2);
+            return 0;
+        }
+        case WM_DESTROY: return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
 void mc_apply_dark_title() {
     if (!g.hwnd) return;
     BOOL dark = g.darkTitle ? TRUE : FALSE;
     DwmSetWindowAttribute(g.hwnd, 20, &dark, sizeof(dark));
     DwmSetWindowAttribute(g.hwnd, 19, &dark, sizeof(dark));
+    if (g.welcome) {
+        DwmSetWindowAttribute(g.welcome, 20, &dark, sizeof(dark));
+        DwmSetWindowAttribute(g.welcome, 19, &dark, sizeof(dark));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -655,8 +759,85 @@ MC_API int mc_init(void) {
 
     g.popup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, L"MoCharmPopupWindow", L"",
                               WS_POPUP | WS_CLIPCHILDREN, 0, 0, 100, 100, nullptr, nullptr, g.hinst, nullptr);
+
+    WNDCLASSEXW wc3{};
+    wc3.cbSize = sizeof(wc3);
+    wc3.style = CS_DBLCLKS;
+    wc3.lpfnWndProc = welcome_proc;
+    wc3.hInstance = g.hinst;
+    wc3.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc3.lpszClassName = L"MoCharmWelcomeWindow";
+    if (!RegisterClassExW(&wc3)) return 0;
     mc_procs_init();
     return 1;
+}
+
+// Create the separate welcome window (shown when no project is open).
+MC_API int mc_welcome_create(const char* title, int title_len, int wlogical, int hlogical) {
+    if (!g.hinst || g.welcome) return 0;
+    HMODULE u32 = GetModuleHandleW(L"user32.dll");
+    typedef UINT(WINAPI * GetDpiForSystemFn)();
+    auto getDpiForSystem = (GetDpiForSystemFn)GetProcAddress(u32, "GetDpiForSystem");
+    UINT dpi = getDpiForSystem ? getDpiForSystem() : 96;
+    if (dpi == 0) dpi = 96;
+    g.scale = (float)dpi / 96.0f;
+    DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
+    RECT rc = {0, 0, (LONG)(wlogical * g.scale), (LONG)(hlogical * g.scale)};
+    typedef BOOL(WINAPI * AdjustForDpiFn)(LPRECT, DWORD, BOOL, DWORD, UINT);
+    auto adjustForDpi = (AdjustForDpiFn)GetProcAddress(u32, "AdjustWindowRectExForDpi");
+    if (adjustForDpi) adjustForDpi(&rc, style, FALSE, 0, dpi);
+    else AdjustWindowRect(&rc, style, FALSE);
+    int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+    RECT work = {0, 0, sw, sh};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    int ww = rc.right - rc.left, wh = rc.bottom - rc.top;
+    int maxw = work.right - work.left, maxh = work.bottom - work.top;
+    if (ww > maxw) ww = maxw;
+    if (wh > maxh) wh = maxh;
+    int x = work.left + (maxw - ww) / 2, y = work.top + (maxh - wh) / 2;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    std::wstring wt = mc_utf8_to_wide(title, title_len);
+    g.welcome = CreateWindowExW(0, L"MoCharmWelcomeWindow", wt.c_str(), style, x, y, ww, wh,
+                                nullptr, nullptr, g.hinst, nullptr);
+    if (!g.welcome) return 0;
+    BOOL dark = g.darkTitle ? TRUE : FALSE;
+    DwmSetWindowAttribute(g.welcome, 20, &dark, sizeof(dark));
+    DwmSetWindowAttribute(g.welcome, 19, &dark, sizeof(dark));
+    return 1;
+}
+
+MC_API void mc_welcome_show(int visible) {
+    if (!g.welcome) return;
+    if (visible) {
+        ShowWindow(g.welcome, SW_SHOW);
+        SetForegroundWindow(g.welcome);
+        g.welcomeVisible = true;
+    } else {
+        ShowWindow(g.welcome, SW_HIDE);
+        g.welcomeVisible = false;
+    }
+}
+
+MC_API int mc_welcome_is_visible(void) {
+    return (g.welcome && g.welcomeVisible) ? 1 : 0;
+}
+
+MC_API void mc_welcome_client_size(int* out2) {
+    if (!out2) return;
+    if (!g.welcome) { out2[0] = 0; out2[1] = 0; return; }
+    RECT rc;
+    GetClientRect(g.welcome, &rc);
+    out2[0] = mc_logical(rc.right - rc.left);
+    out2[1] = mc_logical(rc.bottom - rc.top);
+}
+
+MC_API void mc_welcome_close(void) {
+    if (g.welcome) {
+        DestroyWindow(g.welcome);
+        g.welcome = nullptr;
+        g.welcomeVisible = false;
+    }
 }
 
 MC_API int mc_window_create(const char* title, int title_len, int wlogical, int hlogical) {
@@ -688,7 +869,8 @@ MC_API int mc_window_create(const char* title, int title_len, int wlogical, int 
                              nullptr, nullptr, g.hinst, nullptr);
     if (!g.hwnd) return 0;
     mc_apply_dark_title();
-    ShowWindow(g.hwnd, SW_SHOW);
+    // Shown only when a project is opened; the welcome window is the entry point.
+    ShowWindow(g.hwnd, SW_HIDE);
     UpdateWindow(g.hwnd);
     return 1;
 }
@@ -762,7 +944,19 @@ MC_API void mc_set_cursor(int type) {
 }
 
 MC_API void mc_focus_main(void) {
-    if (g.hwnd) SetFocus(g.hwnd);
+    // Focus the window that is actually on screen (welcome or main).
+    if (g.welcome && g.welcomeVisible) SetFocus(g.welcome);
+    else if (g.hwnd) SetFocus(g.hwnd);
+}
+
+MC_API void mc_main_show(int visible) {
+    if (!g.hwnd) return;
+    if (visible) {
+        ShowWindow(g.hwnd, SW_SHOW);
+        SetForegroundWindow(g.hwnd);
+    } else {
+        ShowWindow(g.hwnd, SW_HIDE);
+    }
 }
 
 MC_API int mc_focus_state(void) {
@@ -771,11 +965,14 @@ MC_API int mc_focus_state(void) {
     if (f == g.sci || (g.sci2 && f == g.sci2) || (g.sci3 && f == g.sci3)) return 2;
     if (f == g.hwnd) return 1;
     if (g.hwnd && GetAncestor(f, GA_ROOT) == g.hwnd) return 1;
+    if (g.welcome && (f == g.welcome || GetAncestor(f, GA_ROOT) == g.welcome)) return 1;
     return 0;
 }
 
 MC_API int mc_foreground(void) {
-    return g.hwnd && GetForegroundWindow() == g.hwnd ? 1 : 0;
+    HWND fg = GetForegroundWindow();
+    if (g.welcome && g.welcomeVisible && fg == g.welcome) return 1;
+    return g.hwnd && fg == g.hwnd ? 1 : 0;
 }
 
 MC_API int mc_pump(int timeout_ms) {
@@ -813,7 +1010,9 @@ MC_API void mc_set_animating(int on) {
 MC_API void mc_popup_show(int x, int y, int w, int h) {
     if (!g.popup || !g.hwnd) return;
     POINT pt = { (LONG)lroundf((float)x * g.scale), (LONG)lroundf((float)y * g.scale) };
-    ClientToScreen(g.hwnd, &pt);
+    // The popup belongs to whichever top-level window is currently visible.
+    HWND owner = (g.welcome && g.welcomeVisible) ? g.welcome : g.hwnd;
+    ClientToScreen(owner, &pt);
     int pw = (int)lroundf((float)w * g.scale), ph = (int)lroundf((float)h * g.scale);
     if (pw < 1) pw = 1;
     if (ph < 1) ph = 1;
@@ -845,14 +1044,14 @@ MC_API int mc_popup_is_visible(void) {
 // Exported: display list recording
 // ---------------------------------------------------------------------------
 MC_API void mc_set_surface_bg(int s, unsigned int color) {
-    if (s >= 0 && s < 2) {
+    if (s >= 0 && s < 3) {
         g.lists[s].bg = color;
         if (s == 0 && g.popup) g.lists[1].bg = g.lists[0].bg;
     }
 }
 
 MC_API void mc_frame_begin(int s) {
-    if (s < 0 || s > 1) return;
+    if (s < 0 || s > 2) return;
     McCmdList& L = g.lists[s];
     L.count = 0;
     L.ptCount = 0;
@@ -862,7 +1061,7 @@ MC_API void mc_frame_begin(int s) {
 }
 
 MC_API void mc_frame_end(int s) {
-    if (s < 0 || s > 1) return;
+    if (s < 0 || s > 2) return;
     McCmdList& L = g.lists[s];
     while (L.clipPops > 0 && L.count < MC_CMD_MAX) {
         McCmd c{};
@@ -870,17 +1069,19 @@ MC_API void mc_frame_end(int s) {
         L.cmds[L.count++] = c;
         L.clipPops--;
     }
-    HWND h = (s == 0) ? g.hwnd : g.popup;
-    if (h && (s == 0 || g.popupVisible)) InvalidateRect(h, nullptr, FALSE);
+    HWND h = (s == 0) ? g.hwnd : (s == 1 ? g.popup : g.welcome);
+    if (h && (s == 0 || (s == 1 && g.popupVisible) || (s == 2 && g.welcomeVisible)))
+        InvalidateRect(h, nullptr, FALSE);
 }
 
 MC_API void mc_invalidate(void) {
     if (g.hwnd) InvalidateRect(g.hwnd, nullptr, FALSE);
     if (g.popup && g.popupVisible) InvalidateRect(g.popup, nullptr, FALSE);
+    if (g.welcome && g.welcomeVisible) InvalidateRect(g.welcome, nullptr, FALSE);
 }
 
 MC_API void mc_draw_rect(int s, float x, float y, float w, float h, unsigned int color, float radius, float stroke) {
-    if (s < 0 || s > 1) return;
+    if (s < 0 || s > 2) return;
     McCmdList& L = g.lists[s];
     if (L.count >= MC_CMD_MAX) return;
     McCmd c{};
@@ -892,7 +1093,7 @@ MC_API void mc_draw_rect(int s, float x, float y, float w, float h, unsigned int
 }
 
 MC_API void mc_draw_line(int s, float x1, float y1, float x2, float y2, unsigned int color, float width) {
-    if (s < 0 || s > 1) return;
+    if (s < 0 || s > 2) return;
     McCmdList& L = g.lists[s];
     if (L.count >= MC_CMD_MAX) return;
     McCmd c{};
@@ -904,7 +1105,7 @@ MC_API void mc_draw_line(int s, float x1, float y1, float x2, float y2, unsigned
 }
 
 MC_API void mc_draw_circle(int s, float cx, float cy, float r, unsigned int color, float stroke) {
-    if (s < 0 || s > 1) return;
+    if (s < 0 || s > 2) return;
     McCmdList& L = g.lists[s];
     if (L.count >= MC_CMD_MAX) return;
     McCmd c{};
@@ -916,7 +1117,7 @@ MC_API void mc_draw_circle(int s, float cx, float cy, float r, unsigned int colo
 }
 
 MC_API void mc_draw_arc(int s, float cx, float cy, float r, float a0, float sweep, unsigned int color, float width) {
-    if (s < 0 || s > 1) return;
+    if (s < 0 || s > 2) return;
     McCmdList& L = g.lists[s];
     if (L.count >= MC_CMD_MAX) return;
     McCmd c{};
@@ -928,7 +1129,7 @@ MC_API void mc_draw_arc(int s, float cx, float cy, float r, float a0, float swee
 }
 
 MC_API void mc_draw_poly(int s, const float* pts, int n, unsigned int color, float width, int closed, int fill) {
-    if (s < 0 || s > 1 || !pts || n < 2) return;
+    if (s < 0 || s > 2 || !pts || n < 2) return;
     McCmdList& L = g.lists[s];
     if (L.count >= MC_CMD_MAX || L.ptCount + 2 * n > MC_PT_MAX) return;
     McCmd c{};
@@ -946,7 +1147,7 @@ MC_API void mc_draw_poly(int s, const float* pts, int n, unsigned int color, flo
 
 MC_API void mc_draw_text(int s, const char* text, int len, float x, float y, float w, float h,
                          float size, int weight, unsigned int color, int flags, int fam) {
-    if (s < 0 || s > 1 || !text || len <= 0) return;
+    if (s < 0 || s > 2 || !text || len <= 0) return;
     McCmdList& L = g.lists[s];
     if (L.count >= MC_CMD_MAX || L.txtCount + len > MC_TXT_MAX) return;
     int off = L.txtCount;
@@ -970,7 +1171,7 @@ MC_API float mc_text_width(const char* text, int len, float size, int weight, in
 }
 
 MC_API void mc_push_clip(int s, float x, float y, float w, float h) {
-    if (s < 0 || s > 1) return;
+    if (s < 0 || s > 2) return;
     McCmdList& L = g.lists[s];
     if (L.count >= MC_CMD_MAX) return;
     McCmd c{};
@@ -981,7 +1182,7 @@ MC_API void mc_push_clip(int s, float x, float y, float w, float h) {
 }
 
 MC_API void mc_pop_clip(int s) {
-    if (s < 0 || s > 1) return;
+    if (s < 0 || s > 2) return;
     McCmdList& L = g.lists[s];
     if (L.count >= MC_CMD_MAX || L.clipPops <= 0) return;
     McCmd c{};

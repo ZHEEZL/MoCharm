@@ -7,6 +7,7 @@ comptime JOB_NONE = 0
 comptime JOB_RUN_FILE = 1
 comptime JOB_BUILD = 2
 comptime JOB_RUN_EXE = 3
+comptime JOB_CLONE = 4
 
 
 @fieldwise_init
@@ -87,6 +88,10 @@ def build_command(sdk_cmd: String, file_path: String, out_exe: String, release: 
     else:
         cmd += " -O0 -g1"
     return cmd
+
+
+def clone_command(url: String, target: String) -> String:
+    return "chcp 65001>nul & git clone -- " + quote(url) + " " + quote(target)
 
 
 def copy_runtime_dlls(native_dir: String, out_dir: String) -> Int:

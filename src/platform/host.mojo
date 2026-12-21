@@ -91,6 +91,35 @@ def init() -> Bool:
     return external_call["mc_init", Int32]() != 0
 
 
+def welcome_create(title: String, w: Int, h: Int) -> Bool:
+    return (
+        external_call["mc_welcome_create", Int32](
+            title.unsafe_ptr(), Int32(title.byte_length()), Int32(w), Int32(h)
+        )
+        != 0
+    )
+
+
+def welcome_show(visible: Bool):
+    external_call["mc_welcome_show", NoneType](Int32(1) if visible else Int32(0))
+
+
+def welcome_is_visible() -> Bool:
+    return external_call["mc_welcome_is_visible", Int32]() != 0
+
+
+def welcome_client_size(buf: List[Int32]):
+    external_call["mc_welcome_client_size", NoneType](buf.unsafe_ptr())
+
+
+def welcome_close():
+    external_call["mc_welcome_close", NoneType]()
+
+
+def main_show(visible: Bool):
+    external_call["mc_main_show", NoneType](Int32(1) if visible else Int32(0))
+
+
 def window_create(title: String, w: Int, h: Int) -> Bool:
     return (
         external_call["mc_window_create", Int32](

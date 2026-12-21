@@ -112,6 +112,9 @@ struct McState {
     HINSTANCE hinst = nullptr;
     HWND hwnd = nullptr;
     HWND popup = nullptr;
+    HWND welcome = nullptr;   // separate welcome window (surface 2)
+    bool welcomeVisible = false;
+    bool classWelcome = false;
     HMODULE sciMod = nullptr;
     HWND sci = nullptr;
     HWND sci2 = nullptr;      // split view: second Scintilla sharing the document
@@ -132,11 +135,11 @@ struct McState {
     int mods = 0;
     McEvent events[MC_EVENT_MAX];
     int evHead = 0, evTail = 0;
-    McCmdList lists[2];
+    McCmdList lists[3];
     Microsoft::WRL::ComPtr<ID2D1Factory> d2d;
     Microsoft::WRL::ComPtr<IDWriteFactory> dw;
-    Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> rt[2];
-    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush[2];
+    Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> rt[3];
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush[3];
     Microsoft::WRL::ComPtr<ID2D1StrokeStyle> roundStroke;
     wchar_t uiFamily[128] = L"Segoe UI";
     wchar_t monoFamily[128] = L"Consolas";

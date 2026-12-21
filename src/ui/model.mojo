@@ -111,6 +111,14 @@ comptime A_GOTO_CLOSE = 124
 comptime A_EOL_TOGGLE = 125
 comptime A_TOGGLE_SPLIT = 126
 comptime A_TOGGLE_MINIMAP = 127
+comptime A_START_RECENT = 128
+comptime A_START_TEMPLATE = 129
+comptime A_START_CLONE = 130
+comptime A_START_SDK = 131
+comptime A_CLONE_FIELD = 132
+comptime A_CLONE_APPLY = 133
+comptime A_CLONE_CLOSE = 134
+comptime POPUP_CLONE = 6
 
 
 @fieldwise_init
