@@ -107,6 +107,11 @@ from src.ui.model import (
     A_CLONE_APPLY,
     A_CLONE_CLOSE,
     POPUP_CLONE,
+    A_SEARCH_FIELD,
+    A_SEARCH_RUN,
+    A_SEARCH_CASE,
+    A_SEARCH_HIT,
+    A_SEARCH_CLEAR,
     Tab,
     Hit,
     PopupItem,
@@ -152,6 +157,7 @@ from src.settings.settings import (
     Session,
 )
 from src.workspace.project import Project, TreeRow
+from src.workspace.search import Match, search_project
 from src.compiler.sdk import Sdk, detect_sdk
 from src.compiler.runner import (
     Job,
@@ -318,6 +324,12 @@ struct App(Movable):
     var welcome_mx: Int
     var welcome_my: Int
     var welcome_drawing: Bool
+    var search_text: String
+    var search_case: Bool
+    var search_focus: Bool
+    var search_msg: String
+    var search_matches: List[Match]
+    var search_scroll: Int
 
     def __init__(out self, st: Settings, sdk: Sdk):
         self.settings = st.copy()
@@ -416,6 +428,12 @@ struct App(Movable):
         self.welcome_mx = -1
         self.welcome_my = -1
         self.welcome_drawing = False
+        self.search_text = ""
+        self.search_case = False
+        self.search_focus = False
+        self.search_msg = ""
+        self.search_matches = List[Match]()
+        self.search_scroll = 0
 
     # ------------------------------------------------------------------ state
 
@@ -1306,6 +1324,7 @@ struct App(Movable):
             items.append(PopupItem("Replace...", "Ctrl+H", A_FIND_REPLACE, 0, ed, 0))
             items.append(PopupItem("Find Next", "F3", A_FIND_NEXT, 0, ed, 0))
             items.append(PopupItem("Go to Line...", "Ctrl+G", A_GOTO_OPEN, 0, ed, 0))
+            items.append(PopupItem("Search in Project...", "Ctrl+Shift+F", A_SEARCH_FIELD, 0, True, 0))
         elif which == 2:
             items.append(menu_item("Hide Split Editor" if self.split_on else "Split Editor", "", A_TOGGLE_SPLIT))
             items.append(menu_item("Hide Minimap" if self.minimap_on else "Show Minimap", "", A_TOGGLE_MINIMAP))
@@ -1479,7 +1498,7 @@ struct App(Movable):
                 else:
                     self.open_path(row.path)
         elif action == A_PANEL_TAB:
-            self.bottom_tab = clamp_int(arg, 0, 2)
+            self.bottom_tab = clamp_int(arg, 0, 3)
             self.settings.bottom_tab = self.bottom_tab
             save_settings(self.settings)
             self.dirty = True
@@ -1708,6 +1727,52 @@ struct App(Movable):
             self._apply_clone()
         elif action == A_CLONE_CLOSE:
             self.close_popup()
+        elif action == A_SEARCH_FIELD:
+            self.search_focus = True
+            # Take keyboard focus away from Scintilla so typing lands in the field.
+            host.focus_main()
+            self.dirty = True
+        elif action == A_SEARCH_RUN:
+            self._run_search()
+        elif action == A_SEARCH_CASE:
+            self.search_case = not self.search_case
+            self._run_search()
+        elif action == A_SEARCH_CLEAR:
+            self.search_text = ""
+            self.search_matches = List[Match]()
+            self.search_msg = ""
+            self.search_scroll = 0
+            self.dirty = True
+        elif action == A_SEARCH_HIT:
+            if arg >= 0 and arg < len(self.search_matches):
+                var m = self.search_matches[arg].copy()
+                self.open_path(m.path)
+                host.sci_goto(max(0, m.line - 1), max(0, m.col - 1))
+                host.sci_focus()
+                self.search_focus = False
+                self.status_msg = file_name(m.path) + ":" + String(m.line)
+                self.dirty = True
+
+    def _run_search(mut self) -> None:
+        # Project-wide text search into the SEARCH panel tab.
+        var q = str_strip(self.search_text)
+        if q.byte_length() == 0:
+            self.search_matches = List[Match]()
+            self.search_msg = ""
+            self.dirty = True
+            return
+        if self.project.root.byte_length() == 0:
+            self.search_matches = List[Match]()
+            self.search_msg = "Open a folder to search the project"
+            self.dirty = True
+            return
+        self.search_matches = search_project(self.project.root, q, self.search_case)
+        self.search_scroll = 0
+        if len(self.search_matches) == 0:
+            self.search_msg = "No matches for \"" + q + "\""
+        else:
+            self.search_msg = String(len(self.search_matches)) + " match(es) in " + self.project.name()
+        self.dirty = True
 
     def _toggle_eol(mut self) -> None:
         if not self.has_tab():
@@ -1922,8 +1987,14 @@ struct App(Movable):
             if self.find_focus != 0:
                 self.find_focus = 0
                 self.dirty = True
+            if self.search_focus:
+                self.search_focus = False
+                self.dirty = True
             return
         var h = self.hits[idx].copy()
+        if self.search_focus and h.action != A_SEARCH_FIELD and h.action != A_SEARCH_CASE and h.action != A_SEARCH_RUN and h.action != A_SEARCH_CLEAR and h.action != A_SEARCH_HIT:
+            self.search_focus = False
+            self.dirty = True
         if self.find_focus != 0 and h.action != A_FIND_FIELD and h.action != A_REPL_FIELD and h.action != A_FIND_CASE and h.action != A_FIND_REGEX and h.action != A_FIND_NEXT and h.action != A_FIND_PREV and h.action != A_FIND_CLOSE and h.action != A_REPLACE_ONE and h.action != A_REPLACE_ALL:
             self.find_focus = 0
             self.dirty = True
@@ -2038,6 +2109,12 @@ struct App(Movable):
                 self.draw_popup()
 
     def _on_char(mut self, cp: Int) -> None:
+        if self.popup_kind == 0 and self.search_focus and self.bottom_tab == 3:
+            if cp >= 32 and cp != 127:
+                self.search_text = utf8_append(self.search_text, cp)
+                self.search_msg = ""
+                self.dirty = True
+            return
         if self.popup_kind == POPUP_CLONE:
             if cp >= 32 and cp != 127:
                 self.clone_text = utf8_append(self.clone_text, cp)
@@ -2108,6 +2185,22 @@ struct App(Movable):
         if self.popup_kind >= POPUP_SETTINGS:
             self._dialog_key(vk, mods)
             return
+        if self.popup_kind == 0 and self.search_focus and self.bottom_tab == 3:
+            # The SEARCH panel field has keyboard focus.
+            if vk == host.VK_ESCAPE:
+                self.search_focus = False
+                self.dirty = True
+                return
+            if vk == host.VK_RETURN:
+                self._run_search()
+                return
+            if vk == host.VK_BACK:
+                self.search_text = utf8_pop(self.search_text)
+                self.search_msg = ""
+                self.dirty = True
+                return
+            if (mods & host.MOD_CTRL) == 0:
+                return
         if self.popup_kind == 0 and self.find_open:
             if self.find_focus != 0:
                 if self._find_key(vk, mods):
@@ -2157,6 +2250,16 @@ struct App(Movable):
             self._dispatch(A_CLOSE_TAB, 0)
         elif ctrl and vk == 66:
             self._dispatch(A_BUILD, 0)
+        elif ctrl and vk == 70 and shift:
+            # Ctrl+Shift+F: project-wide search in the bottom panel.
+            self.panel_open = True
+            self.bottom_tab = 3
+            self.settings.panel_open = True
+            self.settings.bottom_tab = 3
+            save_settings(self.settings)
+            self.search_focus = True
+            host.focus_main()
+            self.dirty = True
         elif ctrl and vk == 70:
             self._dispatch(A_FIND_OPEN, 0)
         elif ctrl and vk == 72:
@@ -2963,8 +3066,9 @@ struct App(Movable):
             p_tab_names.append("PROBLEMS")
             p_tab_names.append("OUTPUT")
             p_tab_names.append("TERMINAL")
+            p_tab_names.append("SEARCH")
             var hx = ed_x + 8
-            for i in range(3):
+            for i in range(4):
                 var lw = c.text_w(p_tab_names[i], 11.5, 600)
                 var item_w = lw + 20
                 if i == 0 and len(self.diags) > 0:
@@ -3049,9 +3153,11 @@ struct App(Movable):
                         ly += line_h
                         if ly > cy_p + ch_p:
                             break
-            else:
+            elif self.bottom_tab == 2:
                 c.text("Integrated terminal (ConPTY) is planned for a later milestone.", ed_x + 18, cy_p + 12, ed_w - 36, 22, 12.5, 400, th.text_soft, LEFT | VCENTER | ELLIPSIS)
                 c.text("Output from Run / Build streams into the OUTPUT tab above.", ed_x + 18, cy_p + 36, ed_w - 36, 22, 12.0, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
+            else:
+                self._draw_search_panel(c, ed_x, cy_p, ed_w, ch_p)
             c.unclip()
             # panel drag handle (top edge)
             var phov = self.hot >= 0 and self.mx >= ed_x and self.mx < ed_x + ed_w and self.my >= py - 3 and self.my < py + 3
@@ -3378,6 +3484,73 @@ struct App(Movable):
         var h = self.welcome_hits[idx].copy()
         if h.action != A_NONE:
             self._dispatch(h.action, h.arg)
+
+    def _draw_search_panel(mut self, c: Canvas, x: Int, y: Int, w: Int, h: Int) -> None:
+        # SEARCH tab: a query field on top, matching lines below.
+        var th = self.theme.copy()
+        var fy = y + 6
+        var fx = x + 12
+        var row_h = 26
+        var fw = min(300, max(120, w - 260))
+        # query field
+        c.rect(fx, fy, fw, row_h, th.editor_bg, 5)
+        c.outline(fx, fy, fw, row_h, th.accent if self.search_focus else th.border, 5)
+        if self.search_text.byte_length() == 0:
+            c.text("Search in project", fx + 8, fy, fw - 16, row_h, 12.0, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
+        else:
+            c.text(self.search_text, fx + 8, fy, fw - 16, row_h, 12.0, 400, th.text, LEFT | VCENTER | ELLIPSIS)
+        if self.search_focus:
+            var tw = c.text_w(self.search_text, 12.0, 400)
+            var cx = fx + 8 + tw + 1
+            if cx > fx + fw - 10:
+                cx = fx + fw - 10
+            if (self.frame_no // 30) % 2 == 0:
+                c.rect(cx, fy + 5, 2, row_h - 10, th.accent, 1)
+        self.hits.append(Hit(fx, fy, fw, row_h, A_SEARCH_FIELD, 0))
+        # case toggle
+        var bx = fx + fw + 6
+        var case_w = 34
+        var case_on = self.search_case
+        var case_hov = self.hot >= 0 and self.mx >= bx and self.mx < bx + case_w and self.my >= fy and self.my < fy + row_h
+        c.rect(bx, fy, case_w, row_h, th.accent_tint if case_on else (th.hover if case_hov else th.surface), 5)
+        c.outline(bx, fy, case_w, row_h, th.accent if case_on else th.border, 5)
+        c.text("Aa", bx, fy, case_w, row_h, 11.5, 600, th.accent if case_on else th.text_soft, CENTER | VCENTER)
+        self.hits.append(Hit(bx, fy, case_w, row_h, A_SEARCH_CASE, 0))
+        bx += case_w + 6
+        self._btn(c, bx, fy, 62, row_h, A_SEARCH_RUN, 0, "Search", 0, 0, True)
+        bx += 62 + 6
+        self._btn(c, bx, fy, 54, row_h, A_SEARCH_CLEAR, 0, "Clear", 0, 0, True)
+        bx += 54 + 8
+        if self.search_msg.byte_length() > 0:
+            var mw = max(40, x + w - 14 - bx)
+            c.text(self.search_msg, bx, fy, mw, row_h, 11.5, 500, th.text_soft, LEFT | VCENTER | ELLIPSIS)
+        # results
+        var list_y = fy + row_h + 6
+        var list_h = y + h - list_y - 4
+        if list_h <= 0:
+            return
+        var line_h = 17
+        var rows = max(1, list_h // line_h)
+        var total = len(self.search_matches)
+        if total > 0:
+            var max_scroll = max(0, total - rows)
+            if self.search_scroll > max_scroll:
+                self.search_scroll = max_scroll
+            var end = min(total, self.search_scroll + rows)
+            var ly = list_y
+            for i in range(self.search_scroll, end):
+                var m = self.search_matches[i].copy()
+                var ry = ly
+                var hov = self.hot >= 0 and self.mx >= x and self.mx < x + w and self.my >= ry and self.my < ry + line_h
+                if hov:
+                    c.rect(x, ry, w, line_h, th.hover, 0)
+                var meta = file_name(m.path) + ":" + String(m.line)
+                var mw2 = min(c.text_w(meta, 11.5, 500) + 14, max(80, w // 3))
+                c.text(meta, x + 14, ry, mw2, line_h, 11.5, 500, th.text_soft, LEFT | VCENTER | ELLIPSIS)
+                var snippet = str_strip(m.text)
+                c.text(snippet, x + 14 + mw2, ry, max(20, w - 20 - mw2), line_h, 12.0, 400, th.text, LEFT | VCENTER | ELLIPSIS, FONT_MONO)
+                self.hits.append(Hit(x, ry, w, line_h, A_SEARCH_HIT, i))
+                ly += line_h
 
     def _draw_start_screen(mut self, c: Canvas, x: Int, y: Int, w: Int, h: Int) -> None:
         var th = self.theme.copy()
