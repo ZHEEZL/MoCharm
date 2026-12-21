@@ -18,6 +18,7 @@ comptime POPUP_MENU = 1
 comptime POPUP_CONFIG = 2
 comptime POPUP_SETTINGS = 3
 comptime POPUP_ABOUT = 4
+comptime POPUP_GOTO = 5
 
 # --- actions ---------------------------------------------------------------
 comptime A_NONE = 0
@@ -102,6 +103,11 @@ comptime A_REPL_FIELD = 116
 comptime A_FIND_CASE = 117
 comptime A_REPLACE_ONE = 118
 comptime A_REPLACE_ALL = 119
+comptime A_FIND_REGEX = 120
+comptime A_GOTO_OPEN = 121
+comptime A_GOTO_FIELD = 122
+comptime A_GOTO_APPLY = 123
+comptime A_GOTO_CLOSE = 124
 
 
 @fieldwise_init

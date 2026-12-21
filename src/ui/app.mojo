@@ -17,6 +17,7 @@ from src.ui.model import (
     POPUP_CONFIG,
     POPUP_SETTINGS,
     POPUP_ABOUT,
+    POPUP_GOTO,
     A_NONE,
     A_MENU_FILE,
     A_MENU_EDIT,
@@ -90,6 +91,11 @@ from src.ui.model import (
     A_FIND_CASE,
     A_REPLACE_ONE,
     A_REPLACE_ALL,
+    A_FIND_REGEX,
+    A_GOTO_OPEN,
+    A_GOTO_FIELD,
+    A_GOTO_APPLY,
+    A_GOTO_CLOSE,
     Tab,
     Hit,
     PopupItem,
@@ -241,7 +247,10 @@ struct App(Movable):
     var repl_text: String
     var find_focus: Int
     var find_case: Bool
+    var find_regex: Bool
     var find_msg: String
+    var goto_text: String
+    var goto_msg: String
 
     def __init__(out self, st: Settings, sdk: Sdk):
         self.settings = st.copy()
@@ -305,7 +314,10 @@ struct App(Movable):
         self.repl_text = ""
         self.find_focus = 0
         self.find_case = False
+        self.find_regex = False
         self.find_msg = ""
+        self.goto_text = ""
+        self.goto_msg = ""
 
     # ------------------------------------------------------------------ state
 
@@ -382,9 +394,14 @@ struct App(Movable):
     # ------------------------------------------------------------ find/replace
 
     def _find_flags(self) -> Int:
-        if self.find_case:
-            return 4
-        return 0
+        # Scintilla search flags: SCS_CASEINSENSITIVE = 0x4, SCS_REGEXP = 0x200000.
+        # "Aa" on means match case, which is Scintilla's default (no flag).
+        var f = 0
+        if not self.find_case:
+            f |= 4
+        if self.find_regex:
+            f |= 0x200000
+        return f
 
     def _find_open_bar(mut self, replace: Bool) -> None:
         if not self.has_tab():
@@ -958,6 +975,7 @@ struct App(Movable):
             items.append(PopupItem("Find...", "Ctrl+F", A_FIND_OPEN, 0, ed, 0))
             items.append(PopupItem("Replace...", "Ctrl+H", A_FIND_REPLACE, 0, ed, 0))
             items.append(PopupItem("Find Next", "F3", A_FIND_NEXT, 0, ed, 0))
+            items.append(PopupItem("Go to Line...", "Ctrl+G", A_GOTO_OPEN, 0, ed, 0))
         elif which == 2:
             items.append(menu_item("Hide Sidebar" if self.sidebar_open else "Show Sidebar", "", A_TOGGLE_SIDEBAR))
             items.append(menu_item("Hide Panel" if self.panel_open else "Show Panel", "Ctrl+J", A_TOGGLE_PANEL))
@@ -1317,6 +1335,68 @@ struct App(Movable):
             self._replace_one()
         elif action == A_REPLACE_ALL:
             self._replace_all()
+        elif action == A_FIND_REGEX:
+            self.find_regex = not self.find_regex
+            self.find_msg = ""
+            self.dirty = True
+        elif action == A_GOTO_OPEN:
+            self._open_goto()
+        elif action == A_GOTO_FIELD:
+            self.goto_msg = ""
+            self.dirty = True
+            self.draw_popup()
+        elif action == A_GOTO_APPLY:
+            self._apply_goto()
+        elif action == A_GOTO_CLOSE:
+            self.close_popup()
+
+    def _open_goto(mut self) -> None:
+        if not self.has_tab():
+            self.status_msg = "Open a file first"
+            self.dirty = True
+            return
+        if self.popup_kind > 0:
+            host.popup_hide()
+        self.goto_text = ""
+        self.goto_msg = ""
+        self.popup_hot = -1
+        self.popup_kind = POPUP_GOTO
+        self.popup_w = 320
+        self.popup_h = 132
+        self.popup_x = max(0, (self.w - self.popup_w) // 2)
+        self.popup_y = max(0, (self.h - self.popup_h) // 2)
+        host.popup_show(self.popup_x, self.popup_y, self.popup_w, self.popup_h)
+        # focus_main must come after popup_show: showing the popup takes the
+        # foreground, and keyboard input would otherwise go to the popup window.
+        host.focus_main()
+        self.draw_popup()
+        self.dirty = True
+
+    def _apply_goto(mut self) -> None:
+        var s = str_strip(self.goto_text)
+        var n = 0
+        var ok = s.byte_length() > 0
+        if ok:
+            for k in range(s.byte_length()):
+                var ch = Int(s.unsafe_ptr()[k])
+                if ch < 48 or ch > 57:
+                    ok = False
+                    break
+                n = n * 10 + (ch - 48)
+        if not ok or n < 1:
+            self.goto_msg = "Enter a line number"
+            self.dirty = True
+            self.draw_popup()
+            return
+        var total = scintilla.get_line_count()
+        if n > total:
+            n = total
+        self.close_popup()
+        host.sci_goto_line(n)
+        host.sci_focus()
+        self.status_msg = "Line " + String(n)
+        self._poll_caret()
+        self.dirty = True
 
     def _request_quit(mut self) -> None:
         if self.popup_kind > 0:
@@ -1394,7 +1474,7 @@ struct App(Movable):
                 self.dirty = True
             return
         var h = self.hits[idx].copy()
-        if self.find_focus != 0 and h.action != A_FIND_FIELD and h.action != A_REPL_FIELD and h.action != A_FIND_CASE and h.action != A_FIND_NEXT and h.action != A_FIND_PREV and h.action != A_FIND_CLOSE and h.action != A_REPLACE_ONE and h.action != A_REPLACE_ALL:
+        if self.find_focus != 0 and h.action != A_FIND_FIELD and h.action != A_REPL_FIELD and h.action != A_FIND_CASE and h.action != A_FIND_REGEX and h.action != A_FIND_NEXT and h.action != A_FIND_PREV and h.action != A_FIND_CLOSE and h.action != A_REPLACE_ONE and h.action != A_REPLACE_ALL:
             self.find_focus = 0
             self.dirty = True
         if h.action == A_DRAG_SIDEBAR:
@@ -1443,7 +1523,7 @@ struct App(Movable):
                 self._dispatch(act, arg)
             return
         if x < 0 or y < 0 or x >= self.popup_w or y >= self.popup_h:
-            if self.popup_kind == POPUP_ABOUT:
+            if self.popup_kind == POPUP_ABOUT or self.popup_kind == POPUP_GOTO:
                 self.close_popup()
             return
         var idx = find_hit(self.popup_hits, x, y)
@@ -1456,6 +1536,17 @@ struct App(Movable):
         if self.popup_kind == POPUP_ABOUT:
             if vk == host.VK_ESCAPE or vk == host.VK_RETURN or vk == host.VK_SPACE:
                 self.close_popup()
+            return
+        if self.popup_kind == POPUP_GOTO:
+            if vk == host.VK_ESCAPE:
+                self.close_popup()
+            elif vk == host.VK_RETURN:
+                self._apply_goto()
+            elif vk == host.VK_BACK:
+                self.goto_text = utf8_pop(self.goto_text)
+                self.goto_msg = ""
+                self.dirty = True
+                self.draw_popup()
             return
         if vk == host.VK_ESCAPE:
             self.close_popup()
@@ -1482,6 +1573,13 @@ struct App(Movable):
                 self.draw_popup()
 
     def _on_char(mut self, cp: Int) -> None:
+        if self.popup_kind == POPUP_GOTO:
+            if cp >= 48 and cp <= 57:
+                self.goto_text = utf8_append(self.goto_text, cp)
+                self.goto_msg = ""
+                self.dirty = True
+                self.draw_popup()
+            return
         if self.popup_kind == POPUP_SETTINGS and self.field_focus != 0:
             if cp >= 32 and cp != 127:
                 if self.field_focus == 1:
@@ -1591,6 +1689,8 @@ struct App(Movable):
             self._dispatch(A_FIND_OPEN, 0)
         elif ctrl and vk == 72:
             self._dispatch(A_FIND_REPLACE, 0)
+        elif ctrl and vk == 71:
+            self._dispatch(A_GOTO_OPEN, 0)
         elif vk == 114:
             self._dispatch(A_FIND_NEXT, 0)
         elif ctrl and vk == 74:
@@ -1921,6 +2021,15 @@ struct App(Movable):
         c.text("Aa", fx, fy, case_w, row_h, 11.5, 600, th.accent if case_on else th.text_soft, CENTER | VCENTER)
         self.hits.append(Hit(fx, fy, case_w, row_h, A_FIND_CASE, 0))
         fx += case_w + 6
+        # regex toggle
+        var rx_w = 34
+        var rx_on = self.find_regex
+        var rx_hov = self.hot >= 0 and self.mx >= fx and self.mx < fx + rx_w and self.my >= fy and self.my < fy + row_h
+        c.rect(fx, fy, rx_w, row_h, th.accent_tint if rx_on else (th.hover if rx_hov else th.surface), 5)
+        c.outline(fx, fy, rx_w, row_h, th.accent if rx_on else th.border, 5)
+        c.text(".*", fx, fy, rx_w, row_h, 11.5, 600, th.accent if rx_on else th.text_soft, CENTER | VCENTER)
+        self.hits.append(Hit(fx, fy, rx_w, row_h, A_FIND_REGEX, 0))
+        fx += rx_w + 6
         self._btn(c, fx, fy, 62, row_h, A_FIND_PREV, 0, "Prev", 0, 0, True)
         fx += 62 + 4
         self._btn(c, fx, fy, 62, row_h, A_FIND_NEXT, 0, "Next", 0, 0, True)
@@ -2540,6 +2649,8 @@ struct App(Movable):
             self._draw_settings(c, pw, ph)
         elif self.popup_kind == POPUP_ABOUT:
             self._draw_about(c, pw, ph)
+        elif self.popup_kind == POPUP_GOTO:
+            self._draw_goto(c, pw, ph)
         host.frame_end(1)
         if self.dump_path.byte_length() > 0:
             self._write_ui_dump()
@@ -2601,6 +2712,43 @@ struct App(Movable):
         c.line(24, ph - 52, pw - 24, ph - 52, th.border_soft)
         self._pbtn(c, 268, ph - 44, 96, 30, A_DLG_APPLY, 0, "Apply", 1, False)
         self._pbtn(c, 372, ph - 44, 84, 30, A_DLG_CLOSE, 0, "Close", 0, False)
+
+    def _draw_goto(mut self, c: Canvas, pw: Int, ph: Int) -> None:
+        var th = self.theme.copy()
+        c.rect(0, 0, pw, ph, th.panel_alt, 10)
+        c.outline(0, 0, pw, ph, th.border, 10)
+        c.text("Go to Line", 20, 12, pw - 60, 26, 14.0, 700, th.text, LEFT | VCENTER)
+        var hovx = self.popup_hot == len(self.popup_hits)
+        c.rect(pw - 38, 13, 24, 24, th.hover if hovx else th.panel_alt, 5)
+        icons.draw_icon(c, icons.ICON_CLOSE, pw - 26, 25, 11, th.text if hovx else th.text_soft)
+        self.popup_hits.append(Hit(pw - 38, 13, 24, 24, A_GOTO_CLOSE, 0))
+        # field
+        var fx = 20
+        var fy = 46
+        var fw = pw - 40
+        var fh = 30
+        c.rect(fx, fy, fw, fh, th.editor_bg, 6)
+        c.outline(fx, fy, fw, fh, th.accent, 6)
+        if self.goto_text.byte_length() == 0:
+            c.text("Line number", fx + 9, fy, fw - 18, fh, 12.5, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
+        else:
+            c.text(self.goto_text, fx + 9, fy, fw - 18, fh, 12.5, 400, th.text, LEFT | VCENTER | ELLIPSIS)
+        var tw = c.text_w(self.goto_text, 12.5, 400)
+        var cx = fx + 9 + tw + 1
+        if cx > fx + fw - 12:
+            cx = fx + fw - 12
+        if (self.frame_no // 30) % 2 == 0:
+            c.rect(cx, fy + 6, 2, fh - 12, th.accent, 1)
+        self.popup_hits.append(Hit(fx, fy, fw, fh, A_GOTO_FIELD, 0))
+        var total = scintilla.get_line_count()
+        var hint = "1 - " + String(total)
+        var hc = th.text_dim
+        if self.goto_msg.byte_length() > 0:
+            hint = self.goto_msg
+            hc = th.warning
+        c.text(hint, 20, 82, pw - 40, 18, 11.0, 400, hc, LEFT | VCENTER | ELLIPSIS)
+        self._pbtn(c, 20, ph - 38, 84, 26, A_GOTO_CLOSE, 0, "Cancel", 0, False)
+        self._pbtn(c, pw - 104, ph - 38, 84, 26, A_GOTO_APPLY, 0, "Go", 1, False)
 
     def _draw_about(mut self, c: Canvas, pw: Int, ph: Int) -> None:
         var th = self.theme.copy()
