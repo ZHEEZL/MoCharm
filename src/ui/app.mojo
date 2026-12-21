@@ -488,8 +488,27 @@ struct App(Movable):
             scintilla.set_sel(pos + 1, pos + 1)
             self.autoclose_busy = False
             return
-        # Enter indentation is already handled by Scintilla (it copies the
-        # indentation of the previous line on a newline).
+        if ch == 10 or ch == 13:
+            # Scintilla already copies the previous line's indentation on Enter
+            # (SCI_SETTABINDENTS), so do not add it again. Only the "Enter
+            # between a pair" case needs help: put the closer on its own line
+            # and leave the caret on an indented line in between.
+            var line0 = scintilla.line_from_position(pos)
+            var ind = scintilla.line_indent(line0)
+            var after = scintilla.get_pos()
+            var nxt = scintilla.char_at(after)
+            if nxt == 41 or nxt == 93 or nxt == 125:
+                var eol = "\r\n"
+                if scintilla.get_eol_mode() != 0:
+                    eol = "\n"
+                var outer = spaces(ind)
+                var inner = spaces(ind + 4)
+                self.autoclose_busy = True
+                scintilla.set_sel(after, after)
+                scintilla.insert_at_caret(eol + outer)
+                scintilla.set_sel(after, after)
+                scintilla.insert_at_caret(inner)
+                self.autoclose_busy = False
 
     def _update_braces(self) -> None:
         # Highlight the bracket pair at the caret, or mark it red when unmatched.

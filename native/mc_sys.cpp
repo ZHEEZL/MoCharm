@@ -243,7 +243,11 @@ MC_API int mc_sci_get_text(char* out, int cap) {
 MC_API void mc_sci_add_text(const char* utf8, int len) {
     if (!sci_t() || !utf8 || len <= 0) return;
     std::string s(utf8, (size_t)len);
+    // Programmatic insert (auto-close / auto-indent): suppress notifications so
+    // the app does not treat our own text as user typing and recurse.
+    g_sciSuppress = true;
     SendMessageW(sci_t(), SCI_ADDTEXT, (WPARAM)len, (LPARAM)s.c_str());
+    g_sciSuppress = false;
 }
 
 // Replace the current selection (or insert at the caret) with UTF-8 text.
