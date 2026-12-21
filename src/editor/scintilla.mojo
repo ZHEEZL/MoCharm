@@ -67,6 +67,12 @@ comptime SCI_SETBACKSPACEUNINDENTS = 2262
 comptime SCI_SETMULTIPLESELECTION = 2563
 comptime SCI_SETADDITIONALSELECTIONTYPING = 2565
 comptime SCI_SETMULTIPASTE = 2614
+comptime SCI_SETCARETWIDTH = 2188
+comptime SCI_SETREADONLY = 2171
+comptime SCI_SETHSCROLLBAR = 2130
+comptime SCI_SETVSCROLLBAR = 2280
+comptime SCI_SETSCROLLWIDTH = 2274
+comptime SCI_SETZOOM = 2373
 comptime SCI_GETEOLMODE = 2030
 comptime SCI_SETEOLMODE = 2031
 comptime SCI_CONVERTEOLS = 2029
@@ -180,6 +186,32 @@ def configure(th: Theme, font: String, size_px: Float32, scale: Float32) -> None
     host.sci_send(SCI_SETMULTIPLESELECTION, 1, 0)
     host.sci_send(SCI_SETADDITIONALSELECTIONTYPING, 1, 0)
     host.sci_send(SCI_SETMULTIPASTE, 1, 0)
+
+
+def configure_minimap(th: Theme, font: String) -> None:
+    # Minimap: a read-only view of the same document, tiny and chrome-free.
+    # Scintilla keeps styles per view, so this only affects the minimap.
+    var tiny = Float32(3.0)
+    host.sci_set_dark(th.is_dark)
+    host.sci_style_set(STYLE_DEFAULT, th.editor_fg, th.editor_bg, False, False, False, font, tiny)
+    host.sci_send(SCI_STYLECLEARALL, 0, 0)
+    host.sci_style_set(1, th.syn_keyword, th.editor_bg, False, False, False, font, tiny)
+    host.sci_style_set(2, th.syn_type, th.editor_bg, False, False, False, font, tiny)
+    host.sci_style_set(3, th.syn_string, th.editor_bg, False, False, False, font, tiny)
+    host.sci_style_set(4, th.syn_comment, th.editor_bg, False, False, False, font, tiny)
+    host.sci_style_set(5, th.syn_operator, th.editor_bg, False, False, False, font, tiny)
+    host.sci_style_set(6, th.syn_func, th.editor_bg, False, False, False, font, tiny)
+    host.sci_style_set(7, th.syn_decorator, th.editor_bg, False, False, False, font, tiny)
+    host.sci_style_set(8, th.syn_self, th.editor_bg, False, False, False, font, tiny)
+    host.sci_style_set(9, th.syn_number, th.editor_bg, False, False, False, font, tiny)
+    host.sci_style_set(STYLE_LINENUMBER, th.gutter_fg, th.gutter_bg, False, False, False, font, tiny)
+    host.sci_send(SCI_SETMARGINWIDTHN, 0, 0)
+    host.sci_send(SCI_SETMARGINWIDTHN, 1, 0)
+    host.sci_send(SCI_SETMARGINWIDTHN, 2, 0)
+    host.sci_send(SCI_SETWRAPMODE, 0, 0)
+    host.sci_send(SCI_SETCARETLINEVISIBLE, 0, 0)
+    host.sci_send(SCI_SETCARETWIDTH, 0, 0)
+    host.sci_send(SCI_SETREADONLY, 1, 0)
 
 
 def set_text(text: String) -> None:

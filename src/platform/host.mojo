@@ -332,6 +332,22 @@ def sci_split_exists() -> Bool:
     return external_call["mc_sci_split_exists", Int32]() != 0
 
 
+def sci_minimap_create() -> Bool:
+    return external_call["mc_sci_minimap_create", Int32]() != 0
+
+
+def sci_minimap_rect(x: Int, y: Int, w: Int, h: Int):
+    external_call["mc_sci_minimap_rect", NoneType](Int32(x), Int32(y), Int32(w), Int32(h))
+
+
+def sci_minimap_show(visible: Bool):
+    external_call["mc_sci_minimap_show", NoneType](Int32(1) if visible else Int32(0))
+
+
+def sci_minimap_exists() -> Bool:
+    return external_call["mc_sci_minimap_exists", Int32]() != 0
+
+
 def sci_focus():
     external_call["mc_sci_focus", NoneType]()
 

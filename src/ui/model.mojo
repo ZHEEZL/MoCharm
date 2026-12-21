@@ -110,6 +110,7 @@ comptime A_GOTO_APPLY = 123
 comptime A_GOTO_CLOSE = 124
 comptime A_EOL_TOGGLE = 125
 comptime A_TOGGLE_SPLIT = 126
+comptime A_TOGGLE_MINIMAP = 127
 
 
 @fieldwise_init

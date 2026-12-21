@@ -115,7 +115,8 @@ struct McState {
     HMODULE sciMod = nullptr;
     HWND sci = nullptr;
     HWND sci2 = nullptr;      // split view: second Scintilla sharing the document
-    int sciTarget = 0;        // 0 = main view, 1 = split view (for mc_sci_* calls)
+    HWND sci3 = nullptr;      // minimap: third Scintilla sharing the document
+    int sciTarget = 0;        // 0 = main view, 1 = split view, 2 = minimap
     bool popupVisible = false;
     bool popupCaptured = false;
     bool classMain = false;

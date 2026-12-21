@@ -59,7 +59,11 @@ static std::wstring module_dir() {
 // ---------------------------------------------------------------------------
 // Every mc_sci_* call targets the active view: the main editor or the split
 // view. Both are Scintilla windows; the split one shares the document.
-static HWND sci_t() { return g.sciTarget == 1 && g.sci2 ? g.sci2 : g.sci; }
+static HWND sci_t() {
+    if (g.sciTarget == 1 && g.sci2) return g.sci2;
+    if (g.sciTarget == 2 && g.sci3) return g.sci3;
+    return g.sci;
+}
 
 static HWND sci_make_child(int id) {
     return CreateWindowExW(0, L"Scintilla", L"",
@@ -121,10 +125,46 @@ MC_API void mc_sci_split_show(int visible) {
 }
 
 MC_API void mc_sci_target(int which) {
-    g.sciTarget = which == 1 ? 1 : 0;
+    g.sciTarget = (which >= 0 && which <= 2) ? which : 0;
 }
 
 MC_API int mc_sci_split_exists(void) { return g.sci2 ? 1 : 0; }
+
+// Minimap: a third Scintilla window sharing the document, read-only and tiny.
+MC_API int mc_sci_minimap_create(void) {
+    if (g.sci3) return 1;
+    if (!g.sci) return 0;
+    g.sci3 = sci_make_child(1003);
+    if (!g.sci3) return 0;
+    ShowWindow(g.sci3, SW_HIDE);
+    long long doc = (long long)SendMessageW(g.sci, 2357, 0, 0);  // SCI_GETDOCPOINTER
+    if (doc) {
+        SendMessageW(g.sci, 2376, 0, (LPARAM)doc);               // SCI_ADDREFDOCUMENT
+        SendMessageW(g.sci3, 2358, 0, (LPARAM)doc);              // SCI_SETDOCPOINTER
+    }
+    SendMessageW(g.sci3, 2171, 1, 0);   // SCI_SETREADONLY
+    SendMessageW(g.sci3, 2130, 0, 0);   // SCI_SETHSCROLLBAR off
+    SendMessageW(g.sci3, 2280, 0, 0);   // SCI_SETVSCROLLBAR off
+    return 1;
+}
+
+MC_API void mc_sci_minimap_rect(int x, int y, int w, int h) {
+    if (!g.sci3) return;
+    int px = (int)lroundf((float)x * g.scale);
+    int py = (int)lroundf((float)y * g.scale);
+    int pw = (int)lroundf((float)w * g.scale);
+    int ph = (int)lroundf((float)h * g.scale);
+    if (pw < 1) pw = 1;
+    if (ph < 1) ph = 1;
+    SetWindowPos(g.sci3, nullptr, px, py, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+MC_API void mc_sci_minimap_show(int visible) {
+    if (!g.sci3) return;
+    ShowWindow(g.sci3, visible ? SW_SHOWNA : SW_HIDE);
+}
+
+MC_API int mc_sci_minimap_exists(void) { return g.sci3 ? 1 : 0; }
 
 MC_API void mc_sci_set_rect(int x, int y, int w, int h) {
     if (!sci_t()) return;

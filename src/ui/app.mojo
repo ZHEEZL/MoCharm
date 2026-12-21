@@ -98,6 +98,7 @@ from src.ui.model import (
     A_GOTO_CLOSE,
     A_EOL_TOGGLE,
     A_TOGGLE_SPLIT,
+    A_TOGGLE_MINIMAP,
     Tab,
     Hit,
     PopupItem,
@@ -285,6 +286,12 @@ struct App(Movable):
     var split_w: Int
     var split_h: Int
     var split_visible: Bool
+    var minimap_on: Bool
+    var minimap_x: Int
+    var minimap_y: Int
+    var minimap_w: Int
+    var minimap_h: Int
+    var minimap_visible: Bool
 
     def __init__(out self, st: Settings, sdk: Sdk):
         self.settings = st.copy()
@@ -364,6 +371,12 @@ struct App(Movable):
         self.split_w = -1
         self.split_h = -1
         self.split_visible = False
+        self.minimap_on = True
+        self.minimap_x = -1
+        self.minimap_y = -1
+        self.minimap_w = -1
+        self.minimap_h = -1
+        self.minimap_visible = False
 
     # ------------------------------------------------------------------ state
 
@@ -423,6 +436,10 @@ struct App(Movable):
             host.sci_target(1)
             scintilla.apply_lex(lx)
             scintilla.set_fold_levels(folds[0], folds[1], len(folds[0]))
+            host.sci_target(0)
+        if self.minimap_on and host.sci_minimap_exists():
+            host.sci_target(2)
+            scintilla.apply_lex(lx)
             host.sci_target(0)
 
     def reconfigure_editor(mut self) -> None:
@@ -1065,6 +1082,7 @@ struct App(Movable):
             items.append(PopupItem("Go to Line...", "Ctrl+G", A_GOTO_OPEN, 0, ed, 0))
         elif which == 2:
             items.append(menu_item("Hide Split Editor" if self.split_on else "Split Editor", "", A_TOGGLE_SPLIT))
+            items.append(menu_item("Hide Minimap" if self.minimap_on else "Show Minimap", "", A_TOGGLE_MINIMAP))
             items.append(menu_item("Hide Sidebar" if self.sidebar_open else "Show Sidebar", "", A_TOGGLE_SIDEBAR))
             items.append(menu_item("Hide Panel" if self.panel_open else "Show Panel", "Ctrl+J", A_TOGGLE_PANEL))
             items.append(menu_sep())
@@ -1442,6 +1460,10 @@ struct App(Movable):
         elif action == A_TOGGLE_SPLIT:
             self.split_on = not self.split_on
             self.status_msg = "Split editor: on" if self.split_on else "Split editor: off"
+            self.dirty = True
+        elif action == A_TOGGLE_MINIMAP:
+            self.minimap_on = not self.minimap_on
+            self.status_msg = "Minimap: on" if self.minimap_on else "Minimap: off"
             self.dirty = True
 
     def _toggle_eol(mut self) -> None:
@@ -2098,6 +2120,33 @@ struct App(Movable):
                 host.sci_show(False)
                 self.sci_visible = False
 
+    def _place_minimap(mut self, x: Int, y: Int, w: Int, h: Int) -> None:
+        if not self.minimap_on or not self.has_tab() or w < 30 or h < 40:
+            if self.minimap_visible:
+                host.sci_target(2)
+                host.sci_minimap_show(False)
+                host.sci_target(0)
+                self.minimap_visible = False
+            return
+        if not host.sci_minimap_exists():
+            if not host.sci_minimap_create():
+                return
+            host.sci_target(2)
+            # tiny font, no margins, no caret line, no wrap
+            scintilla.configure_minimap(self.theme, self.settings.editor_font)
+            host.sci_target(0)
+        host.sci_target(2)
+        if not self.minimap_visible:
+            host.sci_minimap_show(True)
+            self.minimap_visible = True
+        if x != self.minimap_x or y != self.minimap_y or w != self.minimap_w or h != self.minimap_h:
+            host.sci_minimap_rect(x, y, w, h)
+            self.minimap_x = x
+            self.minimap_y = y
+            self.minimap_w = w
+            self.minimap_h = h
+        host.sci_target(0)
+
     def _place_split(mut self, x: Int, y: Int, w: Int, h: Int) -> None:
         if not self.split_on or not self.has_tab() or w < 40 or h < 40:
             if self.split_visible:
@@ -2613,14 +2662,21 @@ struct App(Movable):
                 self._draw_find_bar(c, ed_x, tabbar_y + TABBAR_H, ed_w, find_h)
             # editor backdrop
             c.rect(ed_x, ed_sci_y, ed_w, ed_sci_h, th.editor_bg)
-            if self.split_on and ed_w >= 520:
-                var half = (ed_w - 6) // 2
+            var mm_w = 84 if (self.minimap_on and ed_w >= 520) else 0
+            var main_w = ed_w - mm_w
+            if self.split_on and main_w >= 520:
+                var half = (main_w - 6) // 2
                 self._place_sci(ed_x, ed_sci_y, half, ed_sci_h)
                 c.rect(ed_x + half, ed_sci_y, 6, ed_sci_h, th.border_soft, 0)
-                self._place_split(ed_x + half + 6, ed_sci_y, ed_w - half - 6, ed_sci_h)
+                self._place_split(ed_x + half + 6, ed_sci_y, main_w - half - 6, ed_sci_h)
             else:
-                self._place_sci(ed_x, ed_sci_y, ed_w, ed_sci_h)
+                self._place_sci(ed_x, ed_sci_y, main_w, ed_sci_h)
                 self._place_split(0, 0, 0, 0)
+            if mm_w > 0:
+                c.rect(ed_x + main_w, ed_sci_y, 1, ed_sci_h, th.border_soft, 0)
+                self._place_minimap(ed_x + main_w + 1, ed_sci_y, mm_w - 1, ed_sci_h)
+            else:
+                self._place_minimap(0, 0, 0, 0)
 
         # --- bottom panel
         if self.panel_open and ph > 0 and ed_w > 0:
