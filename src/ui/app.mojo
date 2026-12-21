@@ -568,11 +568,41 @@ struct App(Movable):
             scintilla.apply_lex(lx)
             host.sci_target(0)
 
+    def _apply_diag_marks(mut self) -> None:
+        # Underline diagnostics of the active file in the editor (squiggles).
+        if not self.has_tab():
+            return
+        host.sci_target(0)
+        var total = scintilla.text_length()
+        scintilla.clear_diagnostics(total)
+        var path = self.tabs[self.active].path
+        if path.byte_length() == 0:
+            return
+        var lines = scintilla.get_line_count()
+        for i in range(len(self.diags)):
+            var d = self.diags[i].copy()
+            if not path_eq(d.path, path):
+                continue
+            if d.line < 1 or d.line > lines:
+                continue
+            var start = scintilla.position_from_line(d.line - 1)
+            var end = Int(host.sci_send(2136, d.line - 1, 0))  # SCI_GETLINEENDPOSITION
+            var col_off = max(0, d.col - 1)
+            var s = start + col_off
+            if s >= end:
+                s = start
+            var length = min(end - s, max(1, 24))
+            if length <= 0:
+                continue
+            scintilla.mark_diagnostic(s, length, d.severity)
+
     def reconfigure_editor(mut self) -> None:
         var scale = host.get_dpi_scale()
         scintilla.configure(self.theme, self.settings.editor_font, Float32(self.settings.font_size), scale)
+        scintilla.configure_diagnostics(self.theme)
         if self.has_tab():
             self.refresh_lex()
+            self._apply_diag_marks()
         self.dirty = True
 
     def _apply_theme(mut self) -> None:
@@ -1309,6 +1339,7 @@ struct App(Movable):
         scintilla.set_text(txt)
         scintilla.set_eol_mode(self.tabs[idx].eol)
         self.refresh_lex()
+        self._apply_diag_marks()
         var pos = clamp_int(self.tabs[idx].pos, 0, txt.byte_length())
         scintilla.goto_pos(pos)
         scintilla.set_top_line(self.tabs[idx].top_line)
@@ -1566,9 +1597,11 @@ struct App(Movable):
                 self.job.output += "\n[moJoJo] Build failed (exit code " + String(code) + ")\n"
                 self.status_msg = "Build failed"
             self.diags = parse_diagnostics(self.job.output, self.job.cwd)
+            self._apply_diag_marks()
         elif kind == JOB_RUN_FILE:
             self.job.output += "\n[moJoJo] Process exited with code " + String(code) + "\n"
             self.diags = parse_diagnostics(self.job.output, self.job.cwd)
+            self._apply_diag_marks()
             var errs = count_errors(self.diags)
             if errs > 0:
                 self.status_msg = "Run failed with " + String(errs) + " error(s)"
@@ -1655,6 +1688,7 @@ struct App(Movable):
         self.job = start_job(JOB_RUN_FILE, "Running " + file_name(path), cmd, cwd)
         self.job_len = 0
         self.diags = List[Diag]()
+        self._apply_diag_marks()
         self._start_panel()
         self.animating = self.job_active()
         host.set_animating(self.animating)
@@ -1687,6 +1721,7 @@ struct App(Movable):
         self.job = start_job(JOB_BUILD, "Building " + file_name(path), cmd, cwd)
         self.job_len = 0
         self.diags = List[Diag]()
+        self._apply_diag_marks()
         self._start_panel()
         self.animating = self.job_active()
         host.set_animating(self.animating)

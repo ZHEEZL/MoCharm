@@ -89,6 +89,17 @@ comptime SCI_INSERTTEXT = 2003
 comptime SCI_SETEMPTYSELECTION = 2556
 comptime SCI_GETSELECTIONSTART = 2143
 comptime SCI_GETSELECTIONEND = 2145
+# Inline diagnostics: indicator 0 = error squiggle, 1 = warning squiggle.
+# Numbers verified against Scintilla.h (build/Scintilla.h).
+comptime SCI_INDICSETSTYLE = 2080
+comptime SCI_INDICSETFORE = 2082
+comptime SCI_INDICSETALPHA = 2523
+comptime SCI_SETINDICATORCURRENT = 2500
+comptime SCI_INDICATORFILLRANGE = 2504
+comptime SCI_INDICATORCLEARRANGE = 2505
+comptime INDIC_SQUIGGLE = 1
+comptime INDIC_ERROR = 0
+comptime INDIC_WARNING = 1
 
 comptime SC_MARGIN_SYMBOL = 0
 comptime SC_MARGIN_COLOUR = 6
@@ -388,3 +399,29 @@ def get_sel_start() -> Int:
 
 def get_sel_end() -> Int:
     return Int(host.sci_send(SCI_GETSELECTIONEND, 0, 0))
+
+
+def configure_diagnostics(th: Theme) -> None:
+    # Squiggle indicators for inline diagnostics (error = 0, warning = 1).
+    host.sci_send(SCI_INDICSETSTYLE, INDIC_ERROR, INDIC_SQUIGGLE)
+    host.sci_send(SCI_INDICSETFORE, INDIC_ERROR, _ref(th.error))
+    host.sci_send(SCI_INDICSETSTYLE, INDIC_WARNING, INDIC_SQUIGGLE)
+    host.sci_send(SCI_INDICSETFORE, INDIC_WARNING, _ref(th.warning))
+
+
+def clear_diagnostics(length: Int) -> None:
+    # Clear both diagnostic indicators over the whole document.
+    if length <= 0:
+        return
+    host.sci_send(SCI_SETINDICATORCURRENT, INDIC_ERROR, 0)
+    host.sci_send(SCI_INDICATORCLEARRANGE, 0, length)
+    host.sci_send(SCI_SETINDICATORCURRENT, INDIC_WARNING, 0)
+    host.sci_send(SCI_INDICATORCLEARRANGE, 0, length)
+
+
+def mark_diagnostic(start: Int, length: Int, severity: Int) -> None:
+    if length <= 0 or start < 0:
+        return
+    var ind = INDIC_ERROR if severity == 0 else INDIC_WARNING
+    host.sci_send(SCI_SETINDICATORCURRENT, ind, 0)
+    host.sci_send(SCI_INDICATORFILLRANGE, start, length)
