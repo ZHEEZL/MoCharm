@@ -14,7 +14,11 @@ Done:
 - Session restore: project, open tabs, active tab
 - Find / replace bar (Ctrl+F / Ctrl+H): case toggle, regex toggle, Prev/Next, Replace, Replace All, F3
 - Go to Line dialog (Ctrl+G)
-- Code folding by indentation, brace matching highlight, auto-indent, multiple cursors
+- Code folding by indentation, click the fold marker to collapse/expand
+- Brace matching highlight (updates as the caret moves; red when unmatched)
+- Auto-close brackets ( ) [ ] { } and Enter between a pair splits it
+- Auto-indent on Enter (copied from the previous line)
+- Multiple cursors (Ctrl+Click adds a cursor, typing goes to all)
 - CRLF/LF per tab (status bar toggle, SCI_CONVERTEOLS + SCI_SETEOLMODE)
 - Drag tabs to reorder
 - External file change detection (reload when clean, keep edits when dirty)
@@ -28,13 +32,11 @@ Not yet in v0.1:
   SetPreferredAppMode(1, before window creation) and DWM dark attributes all left the
   scrollbar at 149,149,149. Options: a Scintilla build with dark mode, or hide the native
   scrollbars and draw our own.
-- Recent projects list, project templates, Git clone on the start screen
-- Integrated terminal (ConPTY) — placeholder tab only
 
 ## v0.2 — Workspace
 
 - Start screen: recent projects, templates, clone Git repo, SDK setup
-- Integrated terminal (ConPTY)
+- Integrated terminal (ConPTY) — placeholder tab only today
 - Global search across the project
 - Custom color schemes, more themes
 - Crash-safe session recovery
