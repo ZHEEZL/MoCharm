@@ -1,0 +1,887 @@
+// MoCharm native host layer - Scintilla hosting, child processes, native dialogs.
+#include "mc_internal.h"
+#include <algorithm>
+#include <cwctype>
+#include <shellapi.h>
+#include <vector>
+#include <string>
+
+extern bool g_sciSuppress;
+
+// Scintilla message constants used by the host glue (values from Scintilla 5.x).
+enum {
+    SCI_ADDTEXT = 2001,
+    SCI_GETLENGTH = 2006,
+    SCI_GETCURRENTPOS = 2008,
+    SCI_STARTSTYLING = 2032,
+    SCI_SETSTYLING = 2033,
+    SCI_SETTEXT = 2181,
+    SCI_GETTEXT = 2182,
+    SCI_SETFOLDLEVEL = 2222,
+    SCI_GETTARGETSTART = 2191,
+    SCI_GETTARGETEND = 2193,
+    SCI_SETTARGETSTART = 2190,
+    SCI_SETTARGETEND = 2192,
+    SCI_SEARCHINTARGET = 2197,
+    SCI_REPLACETARGET = 2194,
+    SCI_SETSEARCHFLAGS = 2198,
+    SCI_BEGINUNDOACTION = 2078,
+    SCI_ENDUNDOACTION = 2079,
+    SCI_GOTOLINE = 2024,
+    SCI_SETSEL = 2160,
+    SCI_SCROLLCARET = 2169,
+    SCI_POSITIONFROMLINE = 2167,
+    SCI_LINEFROMPOSITION = 2166,
+    SCI_GETCOLUMN = 2129,
+    SCI_STYLESETFORE = 2051,
+    SCI_STYLESETBACK = 2052,
+    SCI_STYLESETBOLD = 2053,
+    SCI_STYLESETITALIC = 2054,
+    SCI_STYLESETSIZE = 2055,
+    SCI_STYLESETFONT = 2056,
+    SCI_STYLESETUNDERLINE = 2059,
+    SCI_SETEMPTYSELECTION = 2556,
+};
+
+static std::wstring mc_w(const char* p, int n) { return mc_utf8_to_wide(p, n); }
+
+static std::wstring module_dir() {
+    wchar_t buf[1024];
+    DWORD n = GetModuleFileNameW(g.hinst, buf, 1024);
+    if (n == 0) return L"";
+    std::wstring s(buf, n);
+    size_t pos = s.find_last_of(L"\\/");
+    return pos == std::wstring::npos ? L"." : s.substr(0, pos);
+}
+
+// ---------------------------------------------------------------------------
+// Scintilla hosting
+// ---------------------------------------------------------------------------
+MC_API int mc_sci_create(void) {
+    if (g.sci) return 1;
+    if (!g.hwnd || !g.hinst) return 0;
+    if (!g.sciMod) {
+        std::wstring path = module_dir() + L"\\Scintilla.dll";
+        g.sciMod = LoadLibraryW(path.c_str());
+        if (!g.sciMod) return 0;
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        if (!GetClassInfoExW(g.sciMod, L"Scintilla", &wc)) {
+            typedef int (*RegFn)(void*);
+            auto reg = (RegFn)GetProcAddress(g.sciMod, "Scintilla_RegisterClasses");
+            if (reg) reg(g.hinst);
+        }
+    }
+    g.sci = CreateWindowExW(0, L"Scintilla", L"",
+                            WS_CHILD | WS_VSCROLL | WS_HSCROLL | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+                            0, 0, 100, 100, g.hwnd, (HMENU)(INT_PTR)1001, g.hinst, nullptr);
+    if (!g.sci) return 0;
+    ShowWindow(g.sci, SW_HIDE);
+    return 1;
+}
+
+MC_API void mc_sci_set_rect(int x, int y, int w, int h) {
+    if (!g.sci) return;
+    int px = (int)lroundf((float)x * g.scale);
+    int py = (int)lroundf((float)y * g.scale);
+    int pw = (int)lroundf((float)w * g.scale);
+    int ph = (int)lroundf((float)h * g.scale);
+    if (pw < 1) pw = 1;
+    if (ph < 1) ph = 1;
+    SetWindowPos(g.sci, nullptr, px, py, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+MC_API void mc_sci_show(int visible) {
+    if (!g.sci) return;
+    ShowWindow(g.sci, visible ? SW_SHOWNA : SW_HIDE);
+}
+
+MC_API void mc_sci_focus(void) {
+    if (g.sci) SetFocus(g.sci);
+}
+
+MC_API int mc_sci_has_focus(void) {
+    return (g.sci && GetFocus() == g.sci) ? 1 : 0;
+}
+
+MC_API void mc_sci_set_text(const char* utf8, int len) {
+    if (!g.sci || !utf8) return;
+    if (len < 0) len = (int)strlen(utf8);
+    std::string s(utf8, (size_t)len);
+    g_sciSuppress = true;
+    SendMessageW(g.sci, SCI_SETTEXT, 0, (LPARAM)s.c_str());
+    g_sciSuppress = false;
+}
+
+MC_API int mc_sci_get_text(char* out, int cap) {
+    if (!g.sci) return 0;
+    int len = (int)SendMessageW(g.sci, SCI_GETLENGTH, 0, 0);
+    if (!out || cap <= 0) return len;
+    std::string tmp((size_t)len + 1, '\0');
+    SendMessageW(g.sci, SCI_GETTEXT, (WPARAM)(len + 1), (LPARAM)tmp.data());
+    int n = len < cap - 1 ? len : cap - 1;
+    if (n < 0) n = 0;
+    memcpy(out, tmp.data(), (size_t)n);
+    out[n] = 0;
+    return n;
+}
+
+MC_API void mc_sci_add_text(const char* utf8, int len) {
+    if (!g.sci || !utf8 || len <= 0) return;
+    std::string s(utf8, (size_t)len);
+    SendMessageW(g.sci, SCI_ADDTEXT, (WPARAM)len, (LPARAM)s.c_str());
+}
+
+MC_API long long mc_sci_send(unsigned int msg, long long wp, long long lp) {
+    if (!g.sci) return 0;
+    return (long long)SendMessageW(g.sci, (UINT)msg, (WPARAM)wp, (LPARAM)lp);
+}
+
+MC_API int mc_sci_apply_styles(const int* starts, const int* lengths, const int* styles, int count) {
+    if (!g.sci || !starts || !lengths || !styles) return 0;
+    int applied = 0;
+    for (int i = 0; i < count; i++) {
+        if (lengths[i] <= 0) continue;
+        SendMessageW(g.sci, SCI_STARTSTYLING, (WPARAM)starts[i], 0);
+        SendMessageW(g.sci, SCI_SETSTYLING, (WPARAM)lengths[i], (LPARAM)styles[i]);
+        applied++;
+    }
+    return applied;
+}
+
+MC_API int mc_sci_set_fold_levels(const int* lines, const int* levels, int count) {
+    if (!g.sci || !lines || !levels) return 0;
+    for (int i = 0; i < count; i++) {
+        SendMessageW(g.sci, SCI_SETFOLDLEVEL, (WPARAM)lines[i], (LPARAM)levels[i]);
+    }
+    return count;
+}
+
+static inline COLORREF to_colorref(unsigned int c) {
+    return (COLORREF)(((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF));
+}
+
+MC_API void mc_sci_style_set(int style, unsigned int fg, unsigned int bg, int bold, int italic,
+                             int underline, const char* font_utf8, int font_len, float size_logical_px) {
+    if (!g.sci) return;
+    std::wstring wfont = mc_w(font_utf8, font_len);
+    int size_pt = (int)lroundf(size_logical_px * 0.75f * g.scale);
+    if (size_pt < 5) size_pt = 5;
+    SendMessageW(g.sci, SCI_STYLESETFORE, (WPARAM)style, (LPARAM)to_colorref(fg));
+    SendMessageW(g.sci, SCI_STYLESETBACK, (WPARAM)style, (LPARAM)to_colorref(bg));
+    SendMessageW(g.sci, SCI_STYLESETBOLD, (WPARAM)style, (LPARAM)(bold ? 1 : 0));
+    SendMessageW(g.sci, SCI_STYLESETITALIC, (WPARAM)style, (LPARAM)(italic ? 1 : 0));
+    SendMessageW(g.sci, SCI_STYLESETUNDERLINE, (WPARAM)style, (LPARAM)(underline ? 1 : 0));
+    SendMessageW(g.sci, SCI_STYLESETFONT, (WPARAM)style, (LPARAM)wfont.c_str());
+    SendMessageW(g.sci, SCI_STYLESETSIZE, (WPARAM)style, (LPARAM)size_pt);
+}
+
+static int sci_search_raw(const char* needle, int nlen, int flags, int from, int to,
+                          int* out_start, int* out_end) {
+    if (!g.sci || nlen <= 0) return 0;
+    std::string s(needle, (size_t)nlen);
+    SendMessageW(g.sci, SCI_SETSEARCHFLAGS, (WPARAM)flags, 0);
+    SendMessageW(g.sci, SCI_SETTARGETSTART, (WPARAM)from, 0);
+    SendMessageW(g.sci, SCI_SETTARGETEND, (WPARAM)to, 0);
+    LRESULT pos = SendMessageW(g.sci, SCI_SEARCHINTARGET, (WPARAM)nlen, (LPARAM)s.c_str());
+    if (pos < 0) return 0;
+    if (out_start) *out_start = (int)SendMessageW(g.sci, SCI_GETTARGETSTART, 0, 0);
+    if (out_end) *out_end = (int)SendMessageW(g.sci, SCI_GETTARGETEND, 0, 0);
+    return 1;
+}
+
+MC_API int mc_sci_search(const char* needle, int nlen, int flags, int from, int to,
+                         int* out2) {
+    int s0 = 0, e0 = 0;
+    if (!sci_search_raw(needle, nlen, flags, from, to, &s0, &e0)) return 0;
+    if (out2) { out2[0] = s0; out2[1] = e0; }
+    return 1;
+}
+
+MC_API int mc_sci_replace_target(const char* text, int len) {
+    if (!g.sci) return 0;
+    if (!text) len = 0;
+    std::string s(text ? text : "", (size_t)(len > 0 ? len : 0));
+    return (int)SendMessageW(g.sci, SCI_REPLACETARGET, (WPARAM)len, (LPARAM)s.c_str());
+}
+
+MC_API int mc_sci_replace_one(const char* find, int flen, const char* repl, int rlen, int flags,
+                              int from, int to, int* out2) {
+    if (!g.sci || flen <= 0) return 0;
+    int s0 = 0, e0 = 0;
+    if (!sci_search_raw(find, flen, flags, from, to, &s0, &e0)) return 0;
+    std::string r(repl ? repl : "", (size_t)(repl && rlen > 0 ? rlen : 0));
+    int n = (int)SendMessageW(g.sci, SCI_REPLACETARGET, (WPARAM)r.size(), (LPARAM)r.c_str());
+    if (out2) { out2[0] = s0; out2[1] = s0 + n; }
+    return 1;
+}
+
+MC_API int mc_sci_replace_all(const char* find, int flen, const char* repl, int rlen, int flags,
+                              int* out_count) {
+    if (!g.sci || flen <= 0) return 0;
+    std::string f(find, (size_t)flen);
+    std::string r(repl ? repl : "", (size_t)(repl && rlen > 0 ? rlen : 0));
+    int count = 0;
+    SendMessageW(g.sci, SCI_BEGINUNDOACTION, 0, 0);
+    SendMessageW(g.sci, SCI_SETSEARCHFLAGS, (WPARAM)flags, 0);
+    int end = (int)SendMessageW(g.sci, SCI_GETLENGTH, 0, 0);
+    int pos = 0;
+    while (pos <= end) {
+        SendMessageW(g.sci, SCI_SETTARGETSTART, (WPARAM)pos, 0);
+        SendMessageW(g.sci, SCI_SETTARGETEND, (WPARAM)end, 0);
+        LRESULT found = SendMessageW(g.sci, SCI_SEARCHINTARGET, (WPARAM)flen, (LPARAM)f.c_str());
+        if (found < 0) break;
+        int ts = (int)SendMessageW(g.sci, SCI_GETTARGETSTART, 0, 0);
+        int te = (int)SendMessageW(g.sci, SCI_GETTARGETEND, 0, 0);
+        int tlen = (int)SendMessageW(g.sci, SCI_REPLACETARGET, (WPARAM)r.size(), (LPARAM)r.c_str());
+        count++;
+        if (te <= ts) pos = ts + 1;
+        else pos = ts + tlen;
+        end = (int)SendMessageW(g.sci, SCI_GETLENGTH, 0, 0);
+        if (count > 500000) break;
+    }
+    SendMessageW(g.sci, SCI_ENDUNDOACTION, 0, 0);
+    if (out_count) *out_count = count;
+    return 1;
+}
+
+MC_API void mc_sci_goto(int line0, int col0) {
+    if (!g.sci) return;
+    if (line0 < 0) line0 = 0;
+    if (col0 < 0) col0 = 0;
+    int base = (int)SendMessageW(g.sci, SCI_POSITIONFROMLINE, (WPARAM)line0, 0);
+    int pos = base + col0;
+    SendMessageW(g.sci, SCI_SETSEL, (WPARAM)pos, (LPARAM)pos);
+    SendMessageW(g.sci, SCI_SCROLLCARET, 0, 0);
+}
+
+MC_API void mc_sci_goto_line(int line1) {
+    if (!g.sci) return;
+    if (line1 < 1) line1 = 1;
+    SendMessageW(g.sci, SCI_GOTOLINE, (WPARAM)(line1 - 1), 0);
+}
+
+MC_API void mc_sci_get_caret(int* out) {
+    if (!out) return;
+    if (!g.sci) { out[0] = 1; out[1] = 1; out[2] = 0; out[3] = 0; return; }
+    int pos = (int)SendMessageW(g.sci, SCI_GETCURRENTPOS, 0, 0);
+    int line = (int)SendMessageW(g.sci, SCI_LINEFROMPOSITION, (WPARAM)pos, 0);
+    int col = (int)SendMessageW(g.sci, SCI_GETCOLUMN, (WPARAM)pos, 0);
+    out[0] = line + 1;
+    out[1] = col + 1;
+    out[2] = pos;
+    out[3] = (int)SendMessageW(g.sci, SCI_GETLENGTH, 0, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Child processes (CreateProcessW + pipes + reader thread + job object)
+// ---------------------------------------------------------------------------
+struct ProcSlot {
+    bool used = false;
+    bool closing = false;
+    HANDLE hProcess = nullptr;
+    HANDLE hJob = nullptr;
+    HANDLE hThread = nullptr;
+    HANDLE hStdinWrite = nullptr;
+    HANDLE hReadPipe = nullptr;
+    std::thread reader;
+    std::mutex mu;
+    std::string out;
+    std::atomic<bool> exited{false};
+    DWORD exitCode = 0;
+};
+
+static const int PROC_MAX = 8;
+static ProcSlot g_procs[PROC_MAX];
+static std::mutex g_procMu;
+
+void mc_procs_init() {}
+
+static void proc_reader(ProcSlot* p) {
+    char buf[4096];
+    DWORD n = 0;
+    while (ReadFile(p->hReadPipe, buf, sizeof(buf), &n, nullptr) && n > 0) {
+        std::lock_guard<std::mutex> lk(p->mu);
+        if (p->out.size() < (64u << 20)) p->out.append(buf, (size_t)n);
+    }
+    CloseHandle(p->hReadPipe);
+    p->hReadPipe = nullptr;
+}
+
+MC_API int mc_proc_start(const char* cmdline_utf8, int cmd_len, const char* cwd_utf8, int cwd_len) {
+    if (!cmdline_utf8 || cmd_len <= 0) return -1;
+    std::lock_guard<std::mutex> lk(g_procMu);
+    int idx = -1;
+    for (int i = 0; i < PROC_MAX; i++) {
+        if (!g_procs[i].used) { idx = i; break; }
+    }
+    if (idx < 0) return -1;
+    ProcSlot* p = &g_procs[idx];
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE outRead = nullptr, outWrite = nullptr, inRead = nullptr, inWrite = nullptr;
+    if (!CreatePipe(&outRead, &outWrite, &sa, 0)) return -1;
+    if (!CreatePipe(&inRead, &inWrite, &sa, 0)) {
+        CloseHandle(outRead); CloseHandle(outWrite);
+        return -1;
+    }
+    SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(inWrite, HANDLE_FLAG_INHERIT, 0);
+
+    std::wstring wcmd = L"cmd.exe /d /s /c \"" + mc_w(cmdline_utf8, cmd_len) + L"\"";
+    std::wstring wcwd = mc_w(cwd_utf8, cwd_len);
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    si.hStdOutput = outWrite;
+    si.hStdError = outWrite;
+    si.hStdInput = inRead;
+    PROCESS_INFORMATION pi{};
+    std::vector<wchar_t> cmdbuf(wcmd.begin(), wcmd.end());
+    cmdbuf.push_back(L'\0');
+    BOOL ok = CreateProcessW(nullptr, cmdbuf.data(), nullptr, nullptr, TRUE,
+                             CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, nullptr,
+                             wcwd.empty() ? nullptr : wcwd.c_str(), &si, &pi);
+    CloseHandle(outWrite);
+    CloseHandle(inRead);
+    if (!ok) {
+        CloseHandle(outRead);
+        CloseHandle(inWrite);
+        return -1;
+    }
+    p->used = true;
+    p->hProcess = pi.hProcess;
+    p->hThread = pi.hThread;
+    p->hStdinWrite = inWrite;
+    p->hReadPipe = outRead;
+    p->exited = false;
+    p->exitCode = 0;
+    {
+        std::lock_guard<std::mutex> lk2(p->mu);
+        p->out.clear();
+    }
+    p->hJob = CreateJobObjectW(nullptr, nullptr);
+    if (p->hJob) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
+        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(p->hJob, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
+        AssignProcessToJobObject(p->hJob, p->hProcess);
+    }
+    p->reader = std::thread(proc_reader, p);
+    return idx + 1;
+}
+
+static ProcSlot* proc_get(int id) {
+    int idx = id - 1;
+    if (idx < 0 || idx >= PROC_MAX) return nullptr;
+    ProcSlot* p = &g_procs[idx];
+    if (!p->used) return nullptr;
+    return p;
+}
+
+MC_API int mc_proc_running(int id) {
+    std::lock_guard<std::mutex> lk(g_procMu);
+    ProcSlot* p = proc_get(id);
+    if (!p) return -1;
+    if (p->exited.load()) return 0;
+    if (WaitForSingleObject(p->hProcess, 0) == WAIT_OBJECT_0) {
+        DWORD code = 0;
+        GetExitCodeProcess(p->hProcess, &code);
+        p->exitCode = code;
+        p->exited.store(true);
+        return 0;
+    }
+    return 1;
+}
+
+MC_API int mc_proc_exit_code(int id) {
+    std::lock_guard<std::mutex> lk(g_procMu);
+    ProcSlot* p = proc_get(id);
+    if (!p) return -1;
+    if (!p->exited.load() && WaitForSingleObject(p->hProcess, 0) == WAIT_OBJECT_0) {
+        DWORD code = 0;
+        GetExitCodeProcess(p->hProcess, &code);
+        p->exitCode = code;
+        p->exited.store(true);
+    }
+    return (int)p->exitCode;
+}
+
+MC_API int mc_proc_read(int id, char* buf, int cap) {
+    ProcSlot* p = proc_get(id);
+    if (!p || !buf || cap <= 0) return 0;
+    std::lock_guard<std::mutex> lk(p->mu);
+    int n = (int)p->out.size();
+    if (n > cap) {
+        n = cap;
+        // Prefer to end on a full line so UTF-8 sequences and diagnostics stay intact.
+        for (int k = n - 1; k > 0; k--) {
+            if (p->out[(size_t)k] == '\n') { n = k + 1; break; }
+        }
+    }
+    if (n > 0) {
+        memcpy(buf, p->out.data(), (size_t)n);
+        p->out.erase(0, (size_t)n);
+    }
+    return n;
+}
+
+MC_API int mc_proc_write(int id, const char* buf, int len) {
+    ProcSlot* p = proc_get(id);
+    if (!p || !p->hStdinWrite || !buf || len <= 0) return 0;
+    DWORD written = 0;
+    if (!WriteFile(p->hStdinWrite, buf, (DWORD)len, &written, nullptr)) return 0;
+    return (int)written;
+}
+
+MC_API void mc_proc_kill(int id) {
+    std::lock_guard<std::mutex> lk(g_procMu);
+    ProcSlot* p = proc_get(id);
+    if (!p) return;
+    if (p->hJob) TerminateJobObject(p->hJob, 1);
+    if (p->hProcess) TerminateProcess(p->hProcess, 1);
+}
+
+MC_API void mc_proc_close(int id) {
+    ProcSlot* p = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(g_procMu);
+        p = proc_get(id);
+        if (!p || p->closing) return;
+        p->closing = true;
+    }
+    // Keep `used` set while the reader thread drains so the slot cannot be reused.
+    if (p->hJob) TerminateJobObject(p->hJob, 1);
+    if (p->reader.joinable()) p->reader.join();
+    if (p->hReadPipe) { CloseHandle(p->hReadPipe); p->hReadPipe = nullptr; }
+    if (p->hStdinWrite) { CloseHandle(p->hStdinWrite); p->hStdinWrite = nullptr; }
+    if (p->hThread) { CloseHandle(p->hThread); p->hThread = nullptr; }
+    if (p->hProcess) { CloseHandle(p->hProcess); p->hProcess = nullptr; }
+    if (p->hJob) { CloseHandle(p->hJob); p->hJob = nullptr; }
+    {
+        std::lock_guard<std::mutex> lk2(p->mu);
+        p->out.clear();
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_procMu);
+        p->used = false;
+        p->closing = false;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Native dialogs
+// ---------------------------------------------------------------------------
+static bool com_ready() {
+    HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    return SUCCEEDED(hr) || hr == RPC_E_CHANGED_MODE || hr == S_FALSE;
+}
+
+static void add_mojo_filters(IFileDialog* dlg) {
+    static const wchar_t* names[] = {L"Mojo Files (*.mojo)", L"All Files (*.*)"};
+    static const wchar_t* specs[] = {L"*.mojo;*.md;*.txt;*.toml;*.json;*.yaml;*.yml;*.c;*.h;*.cpp", L"*.*"};
+    COMDLG_FILTERSPEC f[2];
+    for (int i = 0; i < 2; i++) { f[i].pszName = names[i]; f[i].pszSpec = specs[i]; }
+    dlg->SetFileTypes(2, f);
+    dlg->SetFileTypeIndex(1);
+}
+
+static int finish_dialog(IFileDialog* dlg, char* out, int cap) {
+    IShellItem* item = nullptr;
+    if (FAILED(dlg->GetResult(&item)) || !item) return 0;
+    PWSTR path = nullptr;
+    int ok = 0;
+    if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
+        std::string u = mc_wide_to_utf8(path);
+        if (out && cap > 0) {
+            int n = (int)u.size();
+            if (n > cap - 1) n = cap - 1;
+            memcpy(out, u.data(), (size_t)n);
+            out[n] = 0;
+            ok = 1;
+        }
+        CoTaskMemFree(path);
+    }
+    item->Release();
+    return ok;
+}
+
+static void set_dialog_folder(IFileDialog* dlg, const wchar_t* init_dir) {
+    if (!init_dir || !init_dir[0]) return;
+    IShellItem* folder = nullptr;
+    if (SUCCEEDED(SHCreateItemFromParsingName(init_dir, nullptr, IID_PPV_ARGS(&folder))) && folder) {
+        dlg->SetFolder(folder);
+        folder->Release();
+    }
+}
+
+MC_API int mc_dialog_open_file(const char* title, int title_len, const char* init_dir, int init_len,
+                               char* out, int cap) {
+    if (!g.hwnd || !com_ready()) return 0;
+    IFileOpenDialog* dlg = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))) || !dlg) return 0;
+    DWORD opts = 0;
+    dlg->GetOptions(&opts);
+    dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST);
+    { std::wstring wt = mc_w(title, title_len); if (!wt.empty()) dlg->SetTitle(wt.c_str()); }
+    add_mojo_filters(dlg);
+    { std::wstring wd = mc_w(init_dir, init_len); set_dialog_folder(dlg, wd.c_str()); }
+    int ok = 0;
+    if (SUCCEEDED(dlg->Show(g.hwnd))) ok = finish_dialog(dlg, out, cap);
+    dlg->Release();
+    return ok;
+}
+
+MC_API int mc_dialog_save_file(const char* title, int title_len, const char* init_dir, int init_len,
+                               const char* default_name, int default_len, char* out, int cap) {
+    if (!g.hwnd || !com_ready()) return 0;
+    IFileSaveDialog* dlg = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))) || !dlg) return 0;
+    DWORD opts = 0;
+    dlg->GetOptions(&opts);
+    dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST);
+    { std::wstring wt = mc_w(title, title_len); if (!wt.empty()) dlg->SetTitle(wt.c_str()); }
+    { std::wstring wn = mc_w(default_name, default_len); if (!wn.empty()) dlg->SetFileName(wn.c_str()); }
+    add_mojo_filters(dlg);
+    { std::wstring wd = mc_w(init_dir, init_len); set_dialog_folder(dlg, wd.c_str()); }
+    int ok = 0;
+    if (SUCCEEDED(dlg->Show(g.hwnd))) ok = finish_dialog(dlg, out, cap);
+    dlg->Release();
+    return ok;
+}
+
+MC_API int mc_dialog_pick_folder(const char* title, int title_len, const char* init_dir, int init_len,
+                                 char* out, int cap) {
+    if (!g.hwnd || !com_ready()) return 0;
+    IFileOpenDialog* dlg = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))) || !dlg) return 0;
+    DWORD opts = 0;
+    dlg->GetOptions(&opts);
+    dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_PICKFOLDERS | FOS_PATHMUSTEXIST);
+    { std::wstring wt = mc_w(title, title_len); if (!wt.empty()) dlg->SetTitle(wt.c_str()); }
+    { std::wstring wd = mc_w(init_dir, init_len); set_dialog_folder(dlg, wd.c_str()); }
+    int ok = 0;
+    if (SUCCEEDED(dlg->Show(g.hwnd))) ok = finish_dialog(dlg, out, cap);
+    dlg->Release();
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Clipboard / shell / misc
+// ---------------------------------------------------------------------------
+MC_API void mc_clipboard_set(const char* utf8, int len) {
+    if (!g.hwnd || !utf8) return;
+    std::wstring w = mc_utf8_to_wide(utf8, len);
+    if (!OpenClipboard(g.hwnd)) return;
+    EmptyClipboard();
+    SIZE_T bytes = (w.size() + 1) * sizeof(wchar_t);
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (h) {
+        void* dst = GlobalLock(h);
+        if (dst) {
+            memcpy(dst, w.c_str(), bytes);
+            GlobalUnlock(h);
+            SetClipboardData(CF_UNICODETEXT, h);
+        } else {
+            GlobalFree(h);
+        }
+    }
+    CloseClipboard();
+}
+
+MC_API int mc_clipboard_get(char* out, int cap) {
+    if (!g.hwnd || !out || cap <= 0) return 0;
+    if (!OpenClipboard(g.hwnd)) return 0;
+    int n = 0;
+    HANDLE h = GetClipboardData(CF_UNICODETEXT);
+    if (h) {
+        const wchar_t* w = (const wchar_t*)GlobalLock(h);
+        if (w) {
+            std::string u = mc_wide_to_utf8(w);
+            n = (int)u.size();
+            if (n > cap - 1) n = cap - 1;
+            memcpy(out, u.data(), (size_t)n);
+            out[n] = 0;
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+    return n;
+}
+
+MC_API void mc_open_url(const char* url_utf8, int url_len) {
+    if (!url_utf8) return;
+    std::wstring w = mc_w(url_utf8, url_len);
+    ShellExecuteW(g.hwnd, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+MC_API void mc_msgbox(const char* title, int title_len, const char* text, int text_len) {
+    std::wstring wt = mc_w(title, title_len);
+    std::wstring wx = mc_w(text, text_len);
+    MessageBoxW(g.hwnd, wx.c_str(), wt.c_str(), MB_OK | MB_ICONINFORMATION);
+}
+
+static std::vector<std::wstring> g_cliArgs;
+static bool g_cliArgsInit = false;
+static void init_cli_args() {
+    if (g_cliArgsInit) return;
+    g_cliArgsInit = true;
+    int n = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &n);
+    if (argv) {
+        for (int i = 0; i < n; i++) g_cliArgs.push_back(argv[i]);
+        LocalFree(argv);
+    }
+}
+MC_API int mc_arg_count(void) { init_cli_args(); return (int)g_cliArgs.size(); }
+MC_API int mc_arg(int i, char* out, int cap) {
+    init_cli_args();
+    if (i < 0 || i >= (int)g_cliArgs.size() || !out || cap <= 0) return 0;
+    int n = WideCharToMultiByte(CP_UTF8, 0, g_cliArgs[i].c_str(), (int)g_cliArgs[i].size(), out, cap - 1, nullptr, nullptr);
+    if (n < 0) n = 0;
+    out[n] = 0;
+    return n;
+}
+
+MC_API int mc_get_cwd(char* out, int cap) {
+    if (!out || cap <= 0) return 0;
+    wchar_t w[4096];
+    DWORD n = GetCurrentDirectoryW(4096, w);
+    if (n == 0 || n >= 4096) { out[0] = 0; return 0; }
+    std::string u = mc_wide_to_utf8(w, (int)n);
+    int len = (int)u.size();
+    if (len > cap - 1) len = cap - 1;
+    if (len > 0) memcpy(out, u.data(), (size_t)len);
+    out[len] = 0;
+    return len;
+}
+
+MC_API int mc_confirm(const char* title, int title_len, const char* text, int text_len) {
+    std::wstring wt = mc_w(title, title_len);
+    std::wstring wx = mc_w(text, text_len);
+    int r = MessageBoxW(g.hwnd, wx.c_str(), wt.c_str(), MB_YESNOCANCEL | MB_ICONQUESTION);
+    if (r == IDYES) return 1;
+    if (r == IDNO) return 0;
+    return -1;
+}
+
+MC_API long long mc_time_ms(void) {
+    return (long long)GetTickCount64();
+}
+
+MC_API int mc_load_icon(const char* ico_path_utf8, int len) {
+    if (!g.hwnd || !ico_path_utf8) return 0;
+    std::wstring w = mc_w(ico_path_utf8, len);
+    HICON icoBig = (HICON)LoadImageW(nullptr, w.c_str(), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE);
+    HICON icoSmall = (HICON)LoadImageW(nullptr, w.c_str(), IMAGE_ICON, 16, 16, LR_LOADFROMFILE);
+    if (icoBig) SendMessageW(g.hwnd, WM_SETICON, ICON_BIG, (LPARAM)icoBig);
+    if (icoSmall) SendMessageW(g.hwnd, WM_SETICON, ICON_SMALL, (LPARAM)icoSmall);
+    return (icoBig || icoSmall) ? 1 : 0;
+}
+
+MC_API void mc_sleep_ms(int ms) {
+    Sleep((DWORD)(ms < 0 ? 0 : ms));
+}
+
+MC_API void mc_copy_to_clipboard(const char* utf8, int len) {
+    mc_clipboard_set(utf8, len);
+}
+
+
+// ---------------------------------------------------------------------------
+// Filesystem helpers (UTF-8 paths, used by the Mojo application)
+// ---------------------------------------------------------------------------
+static std::wstring fs_w(const char* p, int n) { return mc_utf8_to_wide(p, n); }
+
+static void fs_put_utf8(const std::wstring& w, char* out, int cap) {
+    if (!out || cap <= 0) return;
+    std::string u = mc_wide_to_utf8(w.c_str(), (int)w.size());
+    int n = (int)u.size();
+    if (n > cap - 1) n = cap - 1;
+    if (n > 0) memcpy(out, u.data(), (size_t)n);
+    out[n] = 0;
+}
+
+static bool mkdirs_w(const std::wstring& dir) {
+    if (dir.empty()) return false;
+    DWORD a = GetFileAttributesW(dir.c_str());
+    if (a != INVALID_FILE_ATTRIBUTES) return (a & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    size_t pos = dir.find_last_of(L"\\/");
+    if (pos != std::wstring::npos && pos > 0) {
+        std::wstring parent = dir.substr(0, pos);
+        if (parent.size() == 2 && parent[1] == L':') {
+            // drive root, already exists
+        } else if (!mkdirs_w(parent)) {
+            return false;
+        }
+    }
+    if (!CreateDirectoryW(dir.c_str(), nullptr)) {
+        return GetLastError() == ERROR_ALREADY_EXISTS;
+    }
+    return true;
+}
+
+MC_API int mc_fs_exists(const char* p, int len) {
+    std::wstring w = fs_w(p, len);
+    if (w.empty()) return 0;
+    return GetFileAttributesW(w.c_str()) != INVALID_FILE_ATTRIBUTES ? 1 : 0;
+}
+
+MC_API int mc_fs_is_dir(const char* p, int len) {
+    std::wstring w = fs_w(p, len);
+    if (w.empty()) return 0;
+    DWORD a = GetFileAttributesW(w.c_str());
+    return (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) ? 1 : 0;
+}
+
+MC_API long long mc_fs_size(const char* p, int len) {
+    std::wstring w = fs_w(p, len);
+    WIN32_FILE_ATTRIBUTE_DATA d{};
+    if (w.empty() || !GetFileAttributesExW(w.c_str(), GetFileExInfoStandard, &d)) return -1;
+    return ((long long)d.nFileSizeHigh << 32) | (long long)d.nFileSizeLow;
+}
+
+MC_API int mc_fs_read(const char* p, int plen, char* out, int cap) {
+    std::wstring w = fs_w(p, plen);
+    if (w.empty() || !out || cap < 0) return -1;
+    HANDLE h = CreateFileW(w.c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    DWORD n = 0;
+    BOOL ok = ReadFile(h, out, (DWORD)cap, &n, nullptr);
+    CloseHandle(h);
+    return ok ? (int)n : -1;
+}
+
+MC_API int mc_fs_write(const char* p, int plen, const char* data, int dlen) {
+    std::wstring w = fs_w(p, plen);
+    if (w.empty()) return 0;
+    size_t pos = w.find_last_of(L"\\/");
+    if (pos != std::wstring::npos && pos > 0) {
+        std::wstring parent = w.substr(0, pos);
+        if (!(parent.size() == 2 && parent[1] == L':')) mkdirs_w(parent);
+    }
+    HANDLE h = CreateFileW(w.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    DWORD written = 0;
+    BOOL ok = dlen > 0 ? WriteFile(h, data, (DWORD)dlen, &written, nullptr) : TRUE;
+    CloseHandle(h);
+    return (ok && (int)written == dlen) ? 1 : 0;
+}
+
+MC_API int mc_fs_mkdirs(const char* p, int len) {
+    std::wstring w = fs_w(p, len);
+    if (w.empty()) return 0;
+    return mkdirs_w(w) ? 1 : 0;
+}
+
+MC_API int mc_fs_copy(const char* src, int slen, const char* dst, int dlen) {
+    std::wstring a = fs_w(src, slen), b = fs_w(dst, dlen);
+    if (a.empty() || b.empty()) return 0;
+    size_t pos = b.find_last_of(L"\\/");
+    if (pos != std::wstring::npos && pos > 0) {
+        std::wstring parent = b.substr(0, pos);
+        if (!(parent.size() == 2 && parent[1] == L':')) mkdirs_w(parent);
+    }
+    return CopyFileW(a.c_str(), b.c_str(), FALSE) ? 1 : 0;
+}
+
+MC_API int mc_fs_remove(const char* p, int len) {
+    std::wstring w = fs_w(p, len);
+    if (w.empty()) return 0;
+    return DeleteFileW(w.c_str()) ? 1 : 0;
+}
+
+MC_API int mc_fs_list(const char* p, int len, char* out, int cap) {
+    if (!out || cap <= 0) return -1;
+    out[0] = 0;
+    std::wstring dir = fs_w(p, len);
+    if (dir.empty()) return -1;
+    if (dir.back() == L'\\' || dir.back() == L'/') dir.pop_back();
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    std::vector<std::pair<bool, std::wstring>> items;  // (isDir, name)
+    do {
+        std::wstring name(fd.cFileName);
+        if (name == L"." || name == L"..") continue;
+        bool isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        items.emplace_back(isDir, name);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    std::sort(items.begin(), items.end(), [](const auto& a, const auto& b) {
+        if (a.first != b.first) return a.first > b.first;
+        std::wstring la = a.second, lb = b.second;
+        for (auto& ch : la) ch = (wchar_t)towlower(ch);
+        for (auto& ch : lb) ch = (wchar_t)towlower(ch);
+        return la < lb;
+    });
+    int used = 0;
+    for (auto& it : items) {
+        std::string line = (it.first ? "D\t" : "F\t") + mc_wide_to_utf8(it.second.c_str(), (int)it.second.size()) + "\n";
+        int need = (int)line.size();
+        if (used + need > cap - 1) break;
+        memcpy(out + used, line.data(), (size_t)need);
+        used += need;
+    }
+    out[used] = 0;
+    return used;
+}
+
+MC_API int mc_fs_config_dir(char* out, int cap) {
+    wchar_t buf[1024];
+    DWORD n = GetEnvironmentVariableW(L"APPDATA", buf, 1024);
+    std::wstring dir = (n > 0 && n < 1024) ? std::wstring(buf, n) : std::wstring(L".");
+    dir += L"\\MoCharm";
+    mkdirs_w(dir);
+    fs_put_utf8(dir, out, cap);
+    return 1;
+}
+
+MC_API int mc_fs_temp_dir(char* out, int cap) {
+    wchar_t buf[1024];
+    DWORD n = GetTempPathW(1024, buf);
+    fs_put_utf8(n > 0 ? std::wstring(buf, n) : std::wstring(L"."), out, cap);
+    return 1;
+}
+
+MC_API int mc_getenv(const char* name, int nlen, char* out, int cap) {
+    std::wstring w = fs_w(name, nlen);
+    if (w.empty()) return 0;
+    wchar_t buf[2048];
+    DWORD n = GetEnvironmentVariableW(w.c_str(), buf, 2048);
+    if (n == 0 || n >= 2048) { if (out && cap > 0) out[0] = 0; return 0; }
+    fs_put_utf8(std::wstring(buf, n), out, cap);
+    return 1;
+}
+
+MC_API int mc_which(const char* name, int nlen, char* out, int cap) {
+    if (out && cap > 0) out[0] = 0;
+    std::wstring exe = fs_w(name, nlen);
+    if (exe.empty()) return 0;
+    wchar_t buf[8192];
+    DWORD n = GetEnvironmentVariableW(L"PATH", buf, 8192);
+    if (n == 0 || n >= 8192) return 0;
+    std::wstring path(buf, n);
+    size_t start = 0;
+    while (start <= path.size()) {
+        size_t semi = path.find(L';', start);
+        std::wstring dir = path.substr(start, semi == std::wstring::npos ? std::wstring::npos : semi - start);
+        if (!dir.empty()) {
+            if (dir.back() == L'\\' || dir.back() == L'/') dir.pop_back();
+            std::wstring cand = dir + L"\\" + exe;
+            DWORD a = GetFileAttributesW(cand.c_str());
+            if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) {
+                fs_put_utf8(cand, out, cap);
+                return 1;
+            }
+        }
+        if (semi == std::wstring::npos) break;
+        start = semi + 1;
+    }
+    return 0;
+}

@@ -1,0 +1,2361 @@
+"""The MoCharm application: state, event handling, rendering, actions."""
+
+from std.collections import List
+from src.platform import host
+from src.ui.theme import Theme, make_theme
+from src.ui.model import (
+    MB_H,
+    TB_H,
+    SB_H,
+    ACTBAR_W,
+    TABBAR_H,
+    PANEL_HEAD_H,
+    BODY_TOP,
+    TREE_ROW_H,
+    DIAG_ROW_H,
+    POPUP_MENU,
+    POPUP_CONFIG,
+    POPUP_SETTINGS,
+    POPUP_ABOUT,
+    A_NONE,
+    A_MENU_FILE,
+    A_MENU_EDIT,
+    A_MENU_VIEW,
+    A_MENU_RUN,
+    A_MENU_HELP,
+    A_RUN,
+    A_BUILD,
+    A_STOP,
+    A_RUN_EXE,
+    A_CONFIG_COMBO,
+    A_CONFIG_SET,
+    A_ACT_FILES,
+    A_ACT_RUN,
+    A_ACT_SETTINGS,
+    A_OPEN_FOLDER,
+    A_REFRESH_TREE,
+    A_TAB,
+    A_TAB_CLOSE,
+    A_TREE,
+    A_PANEL_TAB,
+    A_PANEL_CLOSE,
+    A_DIAG,
+    A_START_OPEN,
+    A_START_NEW,
+    A_START_FOLDER,
+    A_NEW,
+    A_OPEN_FILE,
+    A_SAVE,
+    A_SAVE_AS,
+    A_CLOSE_TAB,
+    A_EXIT,
+    A_UNDO,
+    A_REDO,
+    A_CUT,
+    A_COPY,
+    A_PASTE,
+    A_SELECT_ALL,
+    A_TOGGLE_SIDEBAR,
+    A_TOGGLE_PANEL,
+    A_TOGGLE_THEME,
+    A_FONT_UP,
+    A_FONT_DOWN,
+    A_FONT_RESET,
+    A_ABOUT,
+    A_GITHUB,
+    A_SETTINGS,
+    A_DLG_CLOSE,
+    A_DLG_THEME_DARK,
+    A_DLG_THEME_LIGHT,
+    A_DLG_FONT_MINUS,
+    A_DLG_FONT_PLUS,
+    A_DLG_BROWSE_SDK,
+    A_DLG_AUTODETECT,
+    A_DLG_CONFIG_DEBUG,
+    A_DLG_CONFIG_RELEASE,
+    A_DLG_APPLY,
+    A_DLG_FIELD_SDK,
+    A_DLG_FIELD_FONT,
+    A_DLG_ABOUT_CLOSE,
+    A_DLG_FONT_RESET,
+    A_DRAG_SIDEBAR,
+    A_DRAG_PANEL,
+    Tab,
+    Hit,
+    PopupItem,
+    menu_item,
+    menu_sep,
+)
+from src.graphics.canvas import (
+    Canvas,
+    FONT_UI,
+    FONT_MONO,
+    LEFT,
+    CENTER,
+    RIGHT,
+    VCENTER,
+    ELLIPSIS,
+    WRAP,
+)
+from src.ui import icons
+from src.editor import scintilla
+from src.editor.lexer import lex
+from src.core.paths import dir_name, file_name, join, stem, ext_lower, path_eq
+from src.core.util import (
+    split_lines,
+    substr,
+    str_find,
+    str_strip,
+    bytes_to_string,
+    utf8_append,
+    utf8_pop,
+    strip_bom,
+    with_alpha,
+    spaces,
+)
+from src.settings.settings import (
+    Settings,
+    load_settings,
+    save_settings,
+    load_session,
+    save_session,
+    Session,
+)
+from src.workspace.project import Project, TreeRow
+from src.compiler.sdk import Sdk, detect_sdk
+from src.compiler.runner import (
+    Job,
+    empty_job,
+    start_job,
+    poll_job,
+    kill_job,
+    run_file_command,
+    build_command,
+    copy_runtime_dlls,
+    quote,
+    JOB_NONE,
+    JOB_RUN_FILE,
+    JOB_BUILD,
+    JOB_RUN_EXE,
+)
+from src.compiler.diagnostics import (
+    Diag,
+    parse_diagnostics,
+    count_errors,
+    count_warnings,
+)
+
+
+def find_hit(hits: List[Hit], x: Int, y: Int) -> Int:
+    var i = len(hits) - 1
+    while i >= 0:
+        if x >= hits[i].x and x < hits[i].x + hits[i].w and y >= hits[i].y and y < hits[i].y + hits[i].h:
+            return i
+        i -= 1
+    return -1
+
+
+def clamp_int(v: Int, lo: Int, hi: Int) -> Int:
+    if v < lo:
+        return lo
+    if v > hi:
+        return hi
+    return v
+
+
+def config_label(cfg: Int) -> String:
+    if cfg != 0:
+        return "Release"
+    return "Debug"
+
+
+struct App(Movable):
+    var settings: Settings
+    var theme: Theme
+    var sdk: Sdk
+    var project: Project
+    var tabs: List[Tab]
+    var active: Int
+    var diags: List[Diag]
+    var job: Job
+    var job_len: Int
+    var last_exe: String
+    var pending_exe: String
+    var hits: List[Hit]
+    var popup_hits: List[Hit]
+    var hot: Int
+    var popup_hot: Int
+    var mx: Int
+    var my: Int
+    var popup_mx: Int
+    var popup_my: Int
+    var w: Int
+    var h: Int
+    var dirty: Bool
+    var title: String
+    var sidebar_open: Bool
+    var sidebar_w: Int
+    var panel_open: Bool
+    var panel_h: Int
+    var panel_h_cur: Int
+    var bottom_tab: Int
+    var drag: Int
+    var drag_x: Int
+    var drag_y: Int
+    var drag_val: Int
+    var popup_kind: Int
+    var popup_x: Int
+    var popup_y: Int
+    var popup_w: Int
+    var popup_h: Int
+    var popup_items: List[PopupItem]
+    var menu_which: Int
+    var field_focus: Int
+    var edit_sdk: String
+    var edit_font: String
+    var quit_requested: Bool
+    var frame_no: Int
+    var sci_x: Int
+    var sci_y: Int
+    var sci_w: Int
+    var sci_h: Int
+    var sci_visible: Bool
+    var want_sci_focus: Bool
+    var dump_path: String
+    var status_msg: String
+    var dpi: Int
+    var animating: Bool
+
+    def __init__(out self, st: Settings, sdk: Sdk):
+        self.settings = st.copy()
+        self.theme = make_theme(st.theme)
+        self.sdk = sdk.copy()
+        self.project = Project("", List[String](), List[TreeRow]())
+        self.tabs = List[Tab]()
+        self.active = -1
+        self.diags = List[Diag]()
+        self.job = empty_job()
+        self.job_len = 0
+        self.last_exe = ""
+        self.pending_exe = ""
+        self.hits = List[Hit]()
+        self.popup_hits = List[Hit]()
+        self.hot = -1
+        self.popup_hot = -1
+        self.mx = -1
+        self.my = -1
+        self.popup_mx = -1
+        self.popup_my = -1
+        self.w = 1200
+        self.h = 800
+        self.dirty = True
+        self.title = ""
+        self.sidebar_open = st.sidebar_open
+        self.sidebar_w = 250
+        self.panel_open = st.panel_open
+        self.panel_h = 170
+        self.panel_h_cur = 0
+        self.bottom_tab = st.bottom_tab
+        self.drag = 0
+        self.drag_x = 0
+        self.drag_y = 0
+        self.drag_val = 0
+        self.popup_kind = 0
+        self.popup_x = 0
+        self.popup_y = 0
+        self.popup_w = 0
+        self.popup_h = 0
+        self.popup_items = List[PopupItem]()
+        self.menu_which = -1
+        self.field_focus = 0
+        self.edit_sdk = ""
+        self.edit_font = ""
+        self.quit_requested = False
+        self.frame_no = 0
+        self.sci_x = -1
+        self.sci_y = -1
+        self.sci_w = -1
+        self.sci_h = -1
+        self.sci_visible = False
+        self.want_sci_focus = False
+        self.dump_path = host.getenv("MOCHARM_UI_DUMP")
+        self.status_msg = ""
+        self.dpi = 0
+        self.animating = False
+
+    # ------------------------------------------------------------------ state
+
+    def has_tab(self) -> Bool:
+        return self.active >= 0 and self.active < len(self.tabs)
+
+    def job_active(self) -> Bool:
+        return self.job.kind != JOB_NONE and not self.job.done
+
+    def _update_title(mut self) -> None:
+        var t = "MoCharm"
+        if self.has_tab():
+            var tag = self.tabs[self.active].name
+            if self.tabs[self.active].dirty:
+                tag += " *"
+            if self.project.root.byte_length() > 0:
+                t = tag + " - " + self.project.name() + " - MoCharm"
+            else:
+                t = tag + " - MoCharm"
+        if t != self.title:
+            self.title = t
+            host.set_title(t)
+
+    def _save_session_state(self) -> None:
+        var paths = List[String]()
+        var act = 0
+        for k in range(len(self.tabs)):
+            if self.tabs[k].path.byte_length() > 0:
+                if k == self.active:
+                    act = len(paths)
+                paths.append(self.tabs[k].path)
+        if len(paths) == 0:
+            act = 0
+        save_session(paths, act, self.project.root)
+
+    def _poll_caret(mut self) -> None:
+        if not self.has_tab():
+            return
+        var b = List[Int32](length=4, fill=0)
+        host.sci_get_caret(b)
+        self.tabs[self.active].line = Int(b[0])
+        self.tabs[self.active].col = Int(b[1])
+        self.tabs[self.active].pos = Int(b[2])
+
+    def refresh_lex(self) -> None:
+        if not self.has_tab():
+            return
+        var txt = scintilla.get_text()
+        scintilla.apply_lex(lex(txt))
+
+    def reconfigure_editor(mut self) -> None:
+        var scale = host.get_dpi_scale()
+        scintilla.configure(self.theme, self.settings.editor_font, Float32(self.settings.font_size), scale)
+        if self.has_tab():
+            self.refresh_lex()
+        self.dirty = True
+
+    def _apply_theme(mut self) -> None:
+        self.theme = make_theme(self.settings.theme)
+        host.set_dark_title(self.theme.is_dark)
+        self.reconfigure_editor()
+
+    def _change_font(mut self, delta: Int) -> None:
+        var fs = clamp_int(self.settings.font_size + delta, 9, 28)
+        if fs != self.settings.font_size:
+            self.settings.font_size = fs
+            self.reconfigure_editor()
+            save_settings(self.settings)
+            self.status_msg = "Font size: " + String(fs) + " px"
+            self.dirty = True
+            if self.popup_kind == POPUP_SETTINGS:
+                self.draw_popup()
+
+    def _abs_path(self, path: String) -> String:
+        var n = path.byte_length()
+        if n == 0:
+            return path
+        if n >= 2 and Int(path.unsafe_ptr()[1]) == 58:
+            return path
+        if n >= 2 and Int(path.unsafe_ptr()[0]) == 92 and Int(path.unsafe_ptr()[1]) == 92:
+            return path
+        return join(host.get_cwd(), path)
+
+    def _set_project(mut self, root: String) -> None:
+        var r = self._abs_path(root)
+        self.project = Project(r, List[String](), List[TreeRow]())
+        self.project.refresh()
+        self.settings.last_project = r
+        self.sidebar_open = True
+        self.status_msg = "Opened folder " + self.project.name()
+        self.dirty = True
+        self._save_session_state()
+
+    def _load_file_tab(mut self, path: String) -> Int:
+        var full = self._abs_path(path)
+        for k in range(len(self.tabs)):
+            if path_eq(self.tabs[k].path, full):
+                return k
+        if not host.fs_exists(full):
+            return -1
+        var text = strip_bom(host.fs_read(full))
+        self.tabs.append(Tab(full, file_name(full), text, False, 1, 1, 0, 0, False))
+        return len(self.tabs) - 1
+
+    def open_path(mut self, path: String) -> None:
+        var idx = self._load_file_tab(path)
+        if idx < 0:
+            self.status_msg = "Cannot open " + path
+            self.dirty = True
+            return
+        self.activate(idx)
+        self.status_msg = "Opened " + file_name(path)
+        self._save_session_state()
+
+    def _deactivate_active(mut self) -> None:
+        if not self.has_tab():
+            return
+        self._poll_caret()
+        self.tabs[self.active].text = scintilla.get_text()
+        self.tabs[self.active].top_line = scintilla.get_top_line()
+
+    def activate(mut self, idx: Int) -> None:
+        if idx < 0 or idx >= len(self.tabs):
+            self.active = -1
+            self.dirty = True
+            return
+        if idx == self.active:
+            host.sci_focus()
+            return
+        if self.active >= 0 and self.active < len(self.tabs):
+            self._deactivate_active()
+        self.active = idx
+        var txt = self.tabs[idx].text
+        scintilla.set_text(txt)
+        self.refresh_lex()
+        var pos = clamp_int(self.tabs[idx].pos, 0, txt.byte_length())
+        scintilla.goto_pos(pos)
+        scintilla.set_top_line(self.tabs[idx].top_line)
+        self._poll_caret()
+        self.want_sci_focus = True
+        self._update_title()
+        self.dirty = True
+
+    def new_untitled(mut self) -> None:
+        var n = 1
+        while True:
+            var candidate = "untitled-" + String(n) + ".mojo"
+            var clash = False
+            for k in range(len(self.tabs)):
+                if self.tabs[k].name == candidate and self.tabs[k].path.byte_length() == 0:
+                    clash = True
+                    break
+            if not clash:
+                break
+            n += 1
+        var name = "untitled-" + String(n) + ".mojo"
+        self.tabs.append(Tab("", name, "", False, 1, 1, 0, 0, True))
+        self.activate(len(self.tabs) - 1)
+        self.status_msg = "New file " + name
+        self.dirty = True
+
+    def _active_text(self) -> String:
+        if self.has_tab():
+            return scintilla.get_text()
+        return String()
+
+    def save_active(mut self) -> Bool:
+        if not self.has_tab():
+            return True
+        var idx = self.active
+        if self.tabs[idx].path.byte_length() == 0:
+            return self.save_as_active()
+        var text = scintilla.get_text()
+        if host.fs_write(self.tabs[idx].path, text):
+            self.tabs[idx].text = text
+            self.tabs[idx].dirty = False
+            self.status_msg = "Saved " + self.tabs[idx].name
+            self._update_title()
+            self._save_session_state()
+            self.dirty = True
+            return True
+        host.msgbox("Save failed", "Could not write:\n" + self.tabs[idx].path)
+        self.status_msg = "Save failed"
+        self.dirty = True
+        return False
+
+    def save_as_active(mut self) -> Bool:
+        if not self.has_tab():
+            return False
+        var idx = self.active
+        var init_dir = self.project.root
+        if init_dir.byte_length() == 0 and self.tabs[idx].path.byte_length() > 0:
+            init_dir = dir_name(self.tabs[idx].path)
+        var buf = List[Byte](length=4096, fill=0)
+        var p = host.dialog_save_file("Save As", init_dir, self.tabs[idx].name, buf)
+        if p.byte_length() == 0:
+            return False
+        if str_find(file_name(p), ".") < 0:
+            p += ".mojo"
+        var text = scintilla.get_text()
+        if not host.fs_write(p, text):
+            host.msgbox("Save failed", "Could not write:\n" + p)
+            return False
+        self.tabs[idx].path = p
+        self.tabs[idx].name = file_name(p)
+        self.tabs[idx].text = text
+        self.tabs[idx].dirty = False
+        self.tabs[idx].untitled = False
+        self.status_msg = "Saved " + self.tabs[idx].name
+        if self.project.root.byte_length() > 0:
+            self.project.refresh()
+        self._update_title()
+        self._save_session_state()
+        self.dirty = True
+        return True
+
+    def open_file_dialog(mut self) -> None:
+        var init_dir = self.project.root
+        if init_dir.byte_length() == 0 and self.has_tab() and self.tabs[self.active].path.byte_length() > 0:
+            init_dir = dir_name(self.tabs[self.active].path)
+        var buf = List[Byte](length=4096, fill=0)
+        var p = host.dialog_open_file("Open File", init_dir, buf)
+        if p.byte_length() > 0:
+            self.open_path(p)
+
+    def open_folder_dialog(mut self) -> None:
+        var buf = List[Byte](length=4096, fill=0)
+        var p = host.dialog_pick_folder("Open Folder", self.project.root, buf)
+        if p.byte_length() > 0:
+            self._set_project(p)
+
+    def close_tab(mut self, idx: Int) -> None:
+        if idx < 0 or idx >= len(self.tabs):
+            return
+        if self.tabs[idx].dirty:
+            var r = host.confirm(
+                "Unsaved changes",
+                "Save changes to \"" + self.tabs[idx].name + "\" before closing?",
+            )
+            if r < 0:
+                return
+            if r == 1:
+                if self.active != idx:
+                    self.activate(idx)
+                if self.tabs[idx].untitled or self.tabs[idx].path.byte_length() == 0:
+                    if not self.save_as_active():
+                        return
+                else:
+                    if not self.save_active():
+                        return
+        var nt = List[Tab]()
+        for k in range(len(self.tabs)):
+            if k != idx:
+                nt.append(self.tabs[k].copy())
+        self.tabs = nt^
+        self.active = -1
+        self.active = -1
+        if len(self.tabs) == 0:
+            if self.sci_visible:
+                host.sci_show(False)
+                self.sci_visible = False
+            self.want_sci_focus = False
+            self._update_title()
+            self._save_session_state()
+            self.dirty = True
+            return
+        var na = idx
+        if na >= len(self.tabs):
+            na = len(self.tabs) - 1
+        self.active = -1
+        self.activate(na)
+        self._update_title()
+        self._save_session_state()
+        self.dirty = True
+
+    def _restore_session(mut self) -> None:
+        var sess = load_session()
+        var root = sess.project
+        if not host.fs_is_dir(root):
+            root = self.settings.last_project
+        if host.fs_is_dir(root):
+            self.project = Project(root, List[String](), List[TreeRow]())
+            self.project.refresh()
+            self.settings.last_project = root
+        for k in range(len(sess.tabs)):
+            if len(self.tabs) >= 24:
+                break
+            _ = self._load_file_tab(sess.tabs[k])
+        if len(self.tabs) > 0:
+            var a = clamp_int(sess.active, 0, len(self.tabs) - 1)
+            self.active = -1
+            self.activate(a)
+
+    def _open_cli(mut self) -> None:
+        var n = host.arg_count()
+        var buf = List[Byte](length=2048, fill=0)
+        var opened = 0
+        for i in range(1, n):
+            var a = host.arg(i, buf)
+            if a.byte_length() == 0:
+                continue
+            if a.startswith("--"):
+                continue
+            if host.fs_is_dir(a):
+                self._set_project(a)
+                opened += 1
+            elif host.fs_exists(a):
+                self.open_path(a)
+                opened += 1
+        if opened > 0:
+            self.dirty = True
+
+    # ------------------------------------------------------------------ jobs
+
+    def _on_job_finished(mut self) -> None:
+        var kind = self.job.kind
+        var code = self.job.exit_code
+        if kind == JOB_BUILD:
+            if code == 0:
+                self.last_exe = self.pending_exe
+                var copied = copy_runtime_dlls(self.sdk.native_dir, dir_name(self.last_exe))
+                self.job.output += (
+                    "\n[MoCharm] Build succeeded -> "
+                    + self.last_exe
+                    + "  (runtime DLLs copied: "
+                    + String(copied)
+                    + ")\n"
+                )
+                self.status_msg = "Build succeeded: " + file_name(self.last_exe)
+            else:
+                self.job.output += "\n[MoCharm] Build failed (exit code " + String(code) + ")\n"
+                self.status_msg = "Build failed"
+            self.diags = parse_diagnostics(self.job.output, self.job.cwd)
+        elif kind == JOB_RUN_FILE:
+            self.job.output += "\n[MoCharm] Process exited with code " + String(code) + "\n"
+            self.diags = parse_diagnostics(self.job.output, self.job.cwd)
+            var errs = count_errors(self.diags)
+            if errs > 0:
+                self.status_msg = "Run failed with " + String(errs) + " error(s)"
+            else:
+                self.status_msg = "Process exited (" + String(code) + ")"
+        elif kind == JOB_RUN_EXE:
+            self.job.output += "\n[MoCharm] Built executable exited with code " + String(code) + "\n"
+            self.status_msg = "Built executable exited (" + String(code) + ")"
+        self.animating = False
+        host.set_animating(False)
+        self.dirty = True
+
+    def _stop_job(mut self) -> None:
+        if not self.job_active():
+            self.status_msg = "Nothing is running"
+            self.dirty = True
+            return
+        kill_job(self.job)
+        self.job.output += "\n[MoCharm] Stopped by user\n"
+        self.status_msg = "Stopped"
+        self.dirty = True
+
+    def _ensure_saved(mut self) -> Bool:
+        if not self.has_tab():
+            self.status_msg = "Open a file first"
+            self.panel_open = True
+            self.bottom_tab = 1
+            self.dirty = True
+            return False
+        if self.tabs[self.active].path.byte_length() == 0:
+            if not self.save_as_active():
+                return False
+        elif self.tabs[self.active].dirty:
+            if not self.save_active():
+                return False
+        return True
+
+    def _check_sdk(mut self) -> Bool:
+        if self.sdk.found and self.sdk.mojo_cmd.byte_length() > 0:
+            return True
+        self.status_msg = "Mojo SDK not found"
+        host.msgbox(
+            "Mojo SDK not found",
+            "MoCharm could not locate mojo.cmd.\n\nSet the SDK path in Settings (File > Settings) or install the Mojo SDK and make mojo.cmd available on PATH.",
+        )
+        self.open_settings_dialog()
+        return False
+
+    def _start_panel(mut self) -> None:
+        self.panel_open = True
+        self.bottom_tab = 1
+        self.settings.panel_open = True
+        self.settings.bottom_tab = 1
+
+    def run_current(mut self) -> None:
+        if self.job_active():
+            self.status_msg = "A process is already running (F9 to stop)"
+            self.dirty = True
+            return
+        if not self._check_sdk():
+            return
+        if not self._ensure_saved():
+            return
+        var path = self.tabs[self.active].path
+        var cwd = self.project.root
+        if cwd.byte_length() == 0:
+            cwd = dir_name(path)
+        if cwd.byte_length() == 0:
+            cwd = host.fs_config_dir()
+        var cmd = run_file_command(self.sdk.mojo_cmd, path)
+        self.job = start_job(JOB_RUN_FILE, "Running " + file_name(path), cmd, cwd)
+        self.job_len = 0
+        self.diags = List[Diag]()
+        self._start_panel()
+        self.animating = self.job_active()
+        host.set_animating(self.animating)
+        self.status_msg = "Running " + file_name(path)
+        self.dirty = True
+        if self.job.done:
+            self._on_job_finished()
+
+    def build_current(mut self) -> None:
+        if self.job_active():
+            self.status_msg = "A process is already running (F9 to stop)"
+            self.dirty = True
+            return
+        if not self._check_sdk():
+            return
+        if not self._ensure_saved():
+            return
+        var path = self.tabs[self.active].path
+        var out_dir = join(self.project.root, "build") if self.project.root.byte_length() > 0 else join(dir_name(path), "build")
+        var exe = join(out_dir, stem(file_name(path)) + ".exe")
+        _ = host.fs_mkdirs(out_dir)
+        var release = self.settings.config != 0
+        var cmd = build_command(self.sdk.mojo_cmd, path, exe, release)
+        var cwd = self.project.root
+        if cwd.byte_length() == 0:
+            cwd = dir_name(path)
+        if cwd.byte_length() == 0:
+            cwd = out_dir
+        self.pending_exe = exe
+        self.job = start_job(JOB_BUILD, "Building " + file_name(path), cmd, cwd)
+        self.job_len = 0
+        self.diags = List[Diag]()
+        self._start_panel()
+        self.animating = self.job_active()
+        host.set_animating(self.animating)
+        self.status_msg = "Building " + file_name(path) + " (" + config_label(self.settings.config) + ")"
+        self.dirty = True
+        if self.job.done:
+            self._on_job_finished()
+
+    def run_built(mut self) -> None:
+        if self.job_active():
+            self.status_msg = "A process is already running (F9 to stop)"
+            self.dirty = True
+            return
+        var exe = self.last_exe
+        if exe.byte_length() == 0 or not host.fs_exists(exe):
+            self.status_msg = "No built executable yet. Press Ctrl+B to build first."
+            self.dirty = True
+            return
+        var cwd = self.project.root
+        if cwd.byte_length() == 0:
+            cwd = dir_name(exe)
+        var cmd = "chcp 65001>nul & " + quote(exe)
+        self.job = start_job(JOB_RUN_EXE, "Run " + file_name(exe), cmd, cwd)
+        self.job_len = 0
+        self._start_panel()
+        self.animating = self.job_active()
+        host.set_animating(self.animating)
+        self.status_msg = "Running " + file_name(exe)
+        self.dirty = True
+        if self.job.done:
+            self._on_job_finished()
+
+    # --------------------------------------------------------------- dialogs
+
+    def open_settings_dialog(mut self) -> None:
+        if self.popup_kind > 0:
+            host.popup_hide()
+        self.edit_sdk = self.settings.sdk_path
+        self.edit_font = self.settings.editor_font
+        self.field_focus = 0
+        self.popup_hot = -1
+        self.popup_kind = POPUP_SETTINGS
+        self.popup_w = 480
+        self.popup_h = 440
+        self.popup_x = max(0, (self.w - self.popup_w) // 2)
+        self.popup_y = max(0, (self.h - self.popup_h) // 2)
+        host.focus_main()
+        host.popup_show(self.popup_x, self.popup_y, self.popup_w, self.popup_h)
+        self.draw_popup()
+        self.dirty = True
+
+    def open_about(mut self) -> None:
+        if self.popup_kind > 0:
+            host.popup_hide()
+        self.popup_hot = -1
+        self.popup_kind = POPUP_ABOUT
+        self.popup_w = 420
+        self.popup_h = 252
+        self.popup_x = max(0, (self.w - self.popup_w) // 2)
+        self.popup_y = max(0, (self.h - self.popup_h) // 2)
+        host.focus_main()
+        host.popup_show(self.popup_x, self.popup_y, self.popup_w, self.popup_h)
+        self.draw_popup()
+        self.dirty = True
+
+    def _apply_fields(mut self) -> None:
+        var changed = False
+        var sdk_in = str_strip(self.edit_sdk)
+        if sdk_in != self.settings.sdk_path:
+            self.settings.sdk_path = sdk_in
+            changed = True
+        var f = str_strip(self.edit_font)
+        if f.byte_length() > 0 and f != self.settings.editor_font:
+            self.settings.editor_font = f
+            changed = True
+        if changed:
+            self.sdk = detect_sdk(self.settings.sdk_path)
+            self.reconfigure_editor()
+            save_settings(self.settings)
+            self.status_msg = "Settings saved"
+            self.dirty = True
+
+    def close_popup(mut self) -> None:
+        if self.popup_kind == 0:
+            return
+        if self.popup_kind == POPUP_SETTINGS:
+            self._apply_fields()
+        host.popup_hide()
+        self.popup_kind = 0
+        self.popup_hot = -1
+        self.menu_which = -1
+        self.popup_items = List[PopupItem]()
+        self.popup_hits = List[Hit]()
+        if self.sci_visible:
+            host.sci_focus()
+        else:
+            host.focus_main()
+        self.dirty = True
+
+    # ----------------------------------------------------------------- menus
+
+    def _menu_items(self, which: Int) -> List[PopupItem]:
+        var items = List[PopupItem]()
+        var ed = self.has_tab()
+        if which == 0:
+            items.append(menu_item("New File", "Ctrl+N", A_NEW))
+            items.append(menu_item("Open File...", "Ctrl+O", A_OPEN_FILE))
+            items.append(menu_item("Open Folder...", "", A_OPEN_FOLDER))
+            items.append(menu_sep())
+            items.append(menu_item("Save", "Ctrl+S", A_SAVE))
+            items.append(menu_item("Save As...", "Ctrl+Shift+S", A_SAVE_AS))
+            items.append(menu_sep())
+            items.append(PopupItem("Close Tab", "Ctrl+W", A_CLOSE_TAB, 0, ed, 0))
+            items.append(menu_sep())
+            items.append(menu_item("Exit", "Ctrl+Q", A_EXIT))
+        elif which == 1:
+            items.append(PopupItem("Undo", "Ctrl+Z", A_UNDO, 0, ed, 0))
+            items.append(PopupItem("Redo", "Ctrl+Y", A_REDO, 0, ed, 0))
+            items.append(menu_sep())
+            items.append(PopupItem("Cut", "Ctrl+X", A_CUT, 0, ed, 0))
+            items.append(PopupItem("Copy", "Ctrl+C", A_COPY, 0, ed, 0))
+            items.append(PopupItem("Paste", "Ctrl+V", A_PASTE, 0, ed, 0))
+            items.append(PopupItem("Select All", "Ctrl+A", A_SELECT_ALL, 0, ed, 0))
+        elif which == 2:
+            items.append(menu_item("Hide Sidebar" if self.sidebar_open else "Show Sidebar", "", A_TOGGLE_SIDEBAR))
+            items.append(menu_item("Hide Panel" if self.panel_open else "Show Panel", "Ctrl+J", A_TOGGLE_PANEL))
+            items.append(menu_sep())
+            items.append(
+                menu_item(
+                    "Switch to Light Theme" if self.theme.is_dark else "Switch to Dark Theme",
+                    "",
+                    A_TOGGLE_THEME,
+                )
+            )
+            items.append(menu_sep())
+            items.append(menu_item("Increase Font Size", "Ctrl+=", A_FONT_UP))
+            items.append(menu_item("Decrease Font Size", "Ctrl+-", A_FONT_DOWN))
+            items.append(menu_item("Reset Font Size", "Ctrl+0", A_FONT_RESET))
+            items.append(menu_sep())
+            items.append(menu_item("Settings...", "Ctrl+,", A_SETTINGS))
+        elif which == 3:
+            items.append(PopupItem("Run File", "F5", A_RUN, 0, not self.job_active(), 0))
+            items.append(PopupItem("Build Executable", "Ctrl+B", A_BUILD, 0, not self.job_active(), 0))
+            items.append(PopupItem("Run Built Executable", "F6", A_RUN_EXE, 0, not self.job_active(), 0))
+            items.append(menu_sep())
+            items.append(PopupItem("Stop", "F9", A_STOP, 0, self.job_active(), 0))
+        elif which == 4:
+            items.append(menu_item("About MoCharm", "F1", A_ABOUT))
+            items.append(menu_item("MoCharm on GitHub", "", A_GITHUB))
+            items.append(menu_sep())
+            items.append(menu_item("Settings...", "Ctrl+,", A_SETTINGS))
+        return items^
+
+    def open_menu(mut self, which: Int, anchor_x: Int) -> None:
+        if self.popup_kind > 0:
+            host.popup_hide()
+        var items = self._menu_items(which)
+        var w = 236
+        var h = 12
+        var c = Canvas(0, self.theme)
+        for k in range(len(items)):
+            if items[k].kind == 1:
+                h += 9
+            else:
+                h += 26
+                var tw = c.text_w(items[k].label, 13.0, 400) + c.text_w(items[k].shortcut, 12.0, 400)
+                if tw + 58 > w:
+                    w = tw + 58
+        if w > self.w - 12:
+            w = self.w - 12
+        if w < 120:
+            w = 120
+        var x = clamp_int(anchor_x, 6, max(6, self.w - 6 - w))
+        var y = MB_H - 2
+        if y + h > self.h - 6:
+            y = max(6, self.h - 6 - h)
+        self.popup_items = items^
+        self.popup_kind = POPUP_MENU
+        self.menu_which = which
+        self.popup_x = x
+        self.popup_y = y
+        self.popup_w = w
+        self.popup_h = h
+        self.popup_hot = -1
+        host.popup_show(x, y, w, h)
+        self.draw_popup()
+        self.dirty = True
+
+    def open_config_popup(mut self, anchor_x: Int) -> None:
+        if self.popup_kind > 0:
+            host.popup_hide()
+        var items = List[PopupItem]()
+        items.append(PopupItem("Debug   fast builds (-O0 -g1)", "", A_CONFIG_SET, 0, True, 2))
+        items.append(PopupItem("Release   optimized (-O3)", "", A_CONFIG_SET, 1, True, 2))
+        var w = 262
+        var h = 12 + 2 * 26
+        var x = clamp_int(anchor_x, 6, max(6, self.w - 6 - w))
+        var y = BODY_TOP + 2
+        if y + h > self.h - 6:
+            y = max(6, self.h - 6 - h)
+        self.popup_items = items^
+        self.popup_kind = POPUP_CONFIG
+        self.menu_which = -1
+        self.popup_x = x
+        self.popup_y = y
+        self.popup_w = w
+        self.popup_h = h
+        self.popup_hot = -1
+        host.popup_show(x, y, w, h)
+        self.draw_popup()
+        self.dirty = True
+
+    def _menu_item_at(self, y: Int) -> Int:
+        var yy = 6
+        for k in range(len(self.popup_items)):
+            if self.popup_items[k].kind == 1:
+                yy += 9
+            else:
+                if y >= yy and y < yy + 26:
+                    return k
+                yy += 26
+        return -1
+
+    def _menu_move_sel(mut self, delta: Int) -> None:
+        var n = len(self.popup_items)
+        if n == 0:
+            return
+        var cur = self.popup_hot
+        var i = cur
+        for _ in range(n):
+            i += delta
+            if i < 0:
+                i = n - 1
+            if i >= n:
+                i = 0
+            if self.popup_items[i].kind != 1 and self.popup_items[i].enabled:
+                self.popup_hot = i
+                self.draw_popup()
+                return
+
+    # ------------------------------------------------------------ dispatch
+
+    def _dispatch(mut self, action: Int, arg: Int) -> None:
+        if action >= A_MENU_FILE and action <= A_MENU_HELP:
+            self.open_menu(action - A_MENU_FILE, arg)
+            return
+        if action == A_RUN:
+            self.run_current()
+        elif action == A_BUILD:
+            self.build_current()
+        elif action == A_RUN_EXE:
+            self.run_built()
+        elif action == A_STOP:
+            self._stop_job()
+        elif action == A_CONFIG_COMBO:
+            self.open_config_popup(arg)
+        elif action == A_CONFIG_SET:
+            self.settings.config = arg
+            save_settings(self.settings)
+            self.status_msg = "Configuration: " + config_label(arg)
+            self.dirty = True
+        elif action == A_ACT_FILES:
+            self.sidebar_open = not self.sidebar_open
+            self.settings.sidebar_open = self.sidebar_open
+            save_settings(self.settings)
+            self.dirty = True
+        elif action == A_ACT_RUN:
+            self.panel_open = True
+            self.bottom_tab = 1
+            self.settings.panel_open = True
+            self.settings.bottom_tab = 1
+            save_settings(self.settings)
+            self.dirty = True
+        elif action == A_ACT_SETTINGS:
+            self.open_settings_dialog()
+        elif action == A_OPEN_FOLDER:
+            self.open_folder_dialog()
+        elif action == A_REFRESH_TREE:
+            self.project.refresh()
+            self.status_msg = "Explorer refreshed"
+            self.dirty = True
+        elif action == A_TAB:
+            self.activate(arg)
+        elif action == A_TAB_CLOSE:
+            self.close_tab(arg)
+        elif action == A_TREE:
+            if arg >= 0 and arg < len(self.project.rows):
+                var row = self.project.rows[arg].copy()
+                if row.is_dir:
+                    _ = self.project.toggle(row.path, True)
+                    self.dirty = True
+                else:
+                    self.open_path(row.path)
+        elif action == A_PANEL_TAB:
+            self.bottom_tab = clamp_int(arg, 0, 2)
+            self.settings.bottom_tab = self.bottom_tab
+            save_settings(self.settings)
+            self.dirty = True
+        elif action == A_PANEL_CLOSE:
+            self.panel_open = False
+            self.settings.panel_open = False
+            save_settings(self.settings)
+            self.dirty = True
+        elif action == A_DIAG:
+            if arg >= 0 and arg < len(self.diags):
+                var d = self.diags[arg].copy()
+                self.open_path(d.path)
+                host.sci_goto(max(0, d.line - 1), max(0, d.col - 1))
+                host.sci_focus()
+                self.status_msg = "Jumped to " + file_name(d.path) + ":" + String(d.line)
+                self.dirty = True
+        elif action == A_START_OPEN:
+            self.open_file_dialog()
+        elif action == A_START_NEW:
+            self.new_untitled()
+        elif action == A_START_FOLDER:
+            self.open_folder_dialog()
+        elif action == A_NEW:
+            self.new_untitled()
+        elif action == A_OPEN_FILE:
+            self.open_file_dialog()
+        elif action == A_SAVE:
+            _ = self.save_active()
+        elif action == A_SAVE_AS:
+            _ = self.save_as_active()
+        elif action == A_CLOSE_TAB:
+            self.close_tab(self.active)
+        elif action == A_EXIT:
+            self._request_quit()
+        elif action == A_UNDO:
+            if self.has_tab():
+                scintilla.undo()
+                host.sci_focus()
+                self.dirty = True
+        elif action == A_REDO:
+            if self.has_tab():
+                scintilla.redo()
+                host.sci_focus()
+                self.dirty = True
+        elif action == A_CUT:
+            if self.has_tab():
+                scintilla.cut()
+                host.sci_focus()
+                self.dirty = True
+        elif action == A_COPY:
+            if self.has_tab():
+                scintilla.copy()
+                host.sci_focus()
+                self.dirty = True
+        elif action == A_PASTE:
+            if self.has_tab():
+                scintilla.paste()
+                host.sci_focus()
+                self.dirty = True
+        elif action == A_SELECT_ALL:
+            if self.has_tab():
+                scintilla.select_all()
+                host.sci_focus()
+                self.dirty = True
+        elif action == A_TOGGLE_SIDEBAR:
+            self.sidebar_open = not self.sidebar_open
+            self.settings.sidebar_open = self.sidebar_open
+            save_settings(self.settings)
+            self.dirty = True
+        elif action == A_TOGGLE_PANEL:
+            self.panel_open = not self.panel_open
+            self.settings.panel_open = self.panel_open
+            save_settings(self.settings)
+            self.dirty = True
+        elif action == A_TOGGLE_THEME:
+            self.settings.theme = 1 - self.settings.theme
+            self._apply_theme()
+            save_settings(self.settings)
+            self.dirty = True
+        elif action == A_FONT_UP:
+            self._change_font(1)
+        elif action == A_FONT_DOWN:
+            self._change_font(-1)
+        elif action == A_FONT_RESET:
+            var fs = self.settings.font_size
+            self._change_font(13 - fs)
+        elif action == A_ABOUT:
+            self.open_about()
+        elif action == A_GITHUB:
+            host.open_url("https://github.com/ZHEEZL/MoCharm")
+        elif action == A_SETTINGS:
+            self.open_settings_dialog()
+        elif action == A_DLG_CLOSE:
+            self.close_popup()
+        elif action == A_DLG_THEME_DARK:
+            if self.settings.theme != 0:
+                self.settings.theme = 0
+                self._apply_theme()
+                save_settings(self.settings)
+            self.draw_popup()
+            self.dirty = True
+        elif action == A_DLG_THEME_LIGHT:
+            if self.settings.theme != 1:
+                self.settings.theme = 1
+                self._apply_theme()
+                save_settings(self.settings)
+            self.draw_popup()
+            self.dirty = True
+        elif action == A_DLG_FONT_MINUS:
+            self._change_font(-1)
+        elif action == A_DLG_FONT_PLUS:
+            self._change_font(1)
+        elif action == A_DLG_FONT_RESET:
+            self.edit_font = "Cascadia Code"
+            self.status_msg = "Editor font reset to Cascadia Code (press Apply)"
+            self.dirty = True
+            self.draw_popup()
+        elif action == A_DLG_BROWSE_SDK:
+            host.popup_hide()
+            var init_dir = self.project.root
+            if self.edit_sdk.byte_length() > 0:
+                init_dir = dir_name(self.edit_sdk)
+            var buf = List[Byte](length=4096, fill=0)
+            var p = host.dialog_open_file("Select mojo.cmd or mojo.exe", init_dir, buf)
+            if p.byte_length() > 0:
+                self.edit_sdk = p
+                self.field_focus = 1
+            host.popup_show(self.popup_x, self.popup_y, self.popup_w, self.popup_h)
+            host.focus_main()
+            self.draw_popup()
+            self.dirty = True
+        elif action == A_DLG_AUTODETECT:
+            self.edit_sdk = ""
+            self.settings.sdk_path = ""
+            self.sdk = detect_sdk("")
+            save_settings(self.settings)
+            self.status_msg = "SDK auto-detect: " + ("found" if self.sdk.found else "not found")
+            self.dirty = True
+            self.draw_popup()
+        elif action == A_DLG_CONFIG_DEBUG:
+            self.settings.config = 0
+            save_settings(self.settings)
+            self.dirty = True
+            self.draw_popup()
+        elif action == A_DLG_CONFIG_RELEASE:
+            self.settings.config = 1
+            save_settings(self.settings)
+            self.dirty = True
+            self.draw_popup()
+        elif action == A_DLG_APPLY:
+            self._apply_fields()
+            self.status_msg = "Settings saved"
+            self.dirty = True
+            self.draw_popup()
+        elif action == A_DLG_FIELD_SDK:
+            self.field_focus = 1
+            self.dirty = True
+            self.draw_popup()
+        elif action == A_DLG_FIELD_FONT:
+            self.field_focus = 2
+            self.dirty = True
+            self.draw_popup()
+        elif action == A_DLG_ABOUT_CLOSE:
+            self.close_popup()
+
+    def _request_quit(mut self) -> None:
+        if self.popup_kind > 0:
+            self.close_popup()
+        var any_dirty = False
+        for k in range(len(self.tabs)):
+            if self.tabs[k].dirty:
+                any_dirty = True
+        if any_dirty:
+            var r = host.confirm(
+                "Unsaved changes",
+                "You have unsaved changes.\n\nYes = save all and exit\nNo = discard changes and exit\nCancel = keep working",
+            )
+            if r < 0:
+                return
+            if r == 1:
+                for k in range(len(self.tabs)):
+                    if not self.tabs[k].dirty:
+                        continue
+                    if self.active != k:
+                        self.activate(k)
+                    if self.tabs[k].untitled or self.tabs[k].path.byte_length() == 0:
+                        if not self.save_as_active():
+                            return
+                    else:
+                        if not self.save_active():
+                            return
+        self.settings.window_w = self.w
+        self.settings.window_h = self.h
+        self.settings.sidebar_open = self.sidebar_open
+        self.settings.panel_open = self.panel_open
+        self.settings.bottom_tab = self.bottom_tab
+        save_settings(self.settings)
+        self._save_session_state()
+        self.quit_requested = True
+
+    # --------------------------------------------------------------- input
+
+    def _set_hover_cursor(self) -> None:
+        if self.hot < 0:
+            host.set_cursor(host.CURSOR_ARROW)
+            return
+        var a = self.hits[self.hot].action
+        if a == A_DRAG_SIDEBAR:
+            host.set_cursor(host.CURSOR_SIZEWE)
+        elif a == A_DRAG_PANEL:
+            host.set_cursor(host.CURSOR_SIZENS)
+        else:
+            host.set_cursor(host.CURSOR_HAND)
+
+    def _drag_move(mut self) -> None:
+        if self.drag == 1:
+            var nw = self.drag_val + (self.mx - self.drag_x)
+            nw = clamp_int(nw, 160, max(180, self.w - ACTBAR_W - 360))
+            if nw != self.sidebar_w:
+                self.sidebar_w = nw
+                self.dirty = True
+        elif self.drag == 2:
+            var body = self.h - SB_H - BODY_TOP
+            var maxh = max(80, body - 160)
+            var nh = clamp_int(self.drag_val - (self.my - self.drag_y), 80, maxh)
+            if nh != self.panel_h:
+                self.panel_h = nh
+                self.dirty = True
+
+    def _main_mouse_down(mut self, x: Int, y: Int, btn: Int) -> None:
+        self.mx = x
+        self.my = y
+        if btn != 0:
+            return
+        var idx = find_hit(self.hits, x, y)
+        if idx < 0:
+            return
+        var h = self.hits[idx].copy()
+        if h.action == A_DRAG_SIDEBAR:
+            self.drag = 1
+            self.drag_x = x
+            self.drag_val = self.sidebar_w
+            return
+        if h.action == A_DRAG_PANEL:
+            self.drag = 2
+            self.drag_y = y
+            self.drag_val = self.panel_h_cur
+            return
+        if h.action != A_NONE:
+            self._dispatch(h.action, h.arg)
+
+    def _popup_mouse_move(mut self, x: Int, y: Int) -> None:
+        self.popup_mx = x
+        self.popup_my = y
+        if self.popup_kind == POPUP_MENU or self.popup_kind == POPUP_CONFIG:
+            var idx = self._menu_item_at(y)
+            if idx >= 0 and (self.popup_items[idx].kind == 1 or not self.popup_items[idx].enabled):
+                idx = -1
+            if idx != self.popup_hot:
+                self.popup_hot = idx
+                self.draw_popup()
+        elif self.popup_kind >= POPUP_SETTINGS:
+            var idx = find_hit(self.popup_hits, x, y)
+            if idx != self.popup_hot:
+                self.popup_hot = idx
+                self.draw_popup()
+
+    def _popup_mouse_down(mut self, x: Int, y: Int, btn: Int) -> None:
+        if btn != 0:
+            return
+        if self.popup_kind == 0:
+            return
+        if self.popup_kind == POPUP_MENU or self.popup_kind == POPUP_CONFIG:
+            if x < 0 or y < 0 or x >= self.popup_w or y >= self.popup_h:
+                self.close_popup()
+                return
+            var idx = self._menu_item_at(y)
+            if idx >= 0 and self.popup_items[idx].enabled:
+                var act = self.popup_items[idx].action
+                var arg = self.popup_items[idx].arg
+                self.close_popup()
+                self._dispatch(act, arg)
+            return
+        if x < 0 or y < 0 or x >= self.popup_w or y >= self.popup_h:
+            if self.popup_kind == POPUP_ABOUT:
+                self.close_popup()
+            return
+        var idx = find_hit(self.popup_hits, x, y)
+        if idx >= 0:
+            var h = self.popup_hits[idx].copy()
+            if h.action != A_NONE:
+                self._dispatch(h.action, h.arg)
+
+    def _dialog_key(mut self, vk: Int, mods: Int) -> None:
+        if self.popup_kind == POPUP_ABOUT:
+            if vk == host.VK_ESCAPE or vk == host.VK_RETURN or vk == host.VK_SPACE:
+                self.close_popup()
+            return
+        if vk == host.VK_ESCAPE:
+            self.close_popup()
+        elif vk == host.VK_RETURN:
+            self._apply_fields()
+            self.status_msg = "Settings saved"
+            self.dirty = True
+            self.draw_popup()
+        elif vk == host.VK_TAB:
+            if (mods & host.MOD_SHIFT) != 0:
+                self.field_focus = (self.field_focus + 2) % 3
+            else:
+                self.field_focus = (self.field_focus + 1) % 3
+            self.dirty = True
+            self.draw_popup()
+        elif vk == host.VK_BACK:
+            if self.field_focus == 1:
+                self.edit_sdk = utf8_pop(self.edit_sdk)
+                self.dirty = True
+                self.draw_popup()
+            elif self.field_focus == 2:
+                self.edit_font = utf8_pop(self.edit_font)
+                self.dirty = True
+                self.draw_popup()
+
+    def _on_char(mut self, cp: Int) -> None:
+        if self.popup_kind == POPUP_SETTINGS and self.field_focus != 0:
+            if cp >= 32 and cp != 127:
+                if self.field_focus == 1:
+                    self.edit_sdk = utf8_append(self.edit_sdk, cp)
+                else:
+                    self.edit_font = utf8_append(self.edit_font, cp)
+                self.dirty = True
+                self.draw_popup()
+
+    def _on_key(mut self, vk: Int, mods: Int) -> None:
+        if self.popup_kind >= POPUP_SETTINGS:
+            self._dialog_key(vk, mods)
+            return
+        if self.popup_kind == POPUP_MENU or self.popup_kind == POPUP_CONFIG:
+            if vk == host.VK_ESCAPE:
+                self.close_popup()
+            elif vk == host.VK_UP:
+                self._menu_move_sel(-1)
+            elif vk == host.VK_DOWN:
+                self._menu_move_sel(1)
+            elif vk == host.VK_RETURN:
+                if self.popup_hot >= 0 and self.popup_hot < len(self.popup_items):
+                    if self.popup_items[self.popup_hot].enabled:
+                        var act = self.popup_items[self.popup_hot].action
+                        var arg = self.popup_items[self.popup_hot].arg
+                        self.close_popup()
+                        self._dispatch(act, arg)
+            return
+        var ctrl = (mods & host.MOD_CTRL) != 0
+        var shift = (mods & host.MOD_SHIFT) != 0
+        if vk == host.VK_F5:
+            self._dispatch(A_RUN, 0)
+        elif vk == host.VK_F6:
+            self._dispatch(A_RUN_EXE, 0)
+        elif vk == host.VK_F9:
+            self._dispatch(A_STOP, 0)
+        elif vk == host.VK_F1:
+            self._dispatch(A_ABOUT, 0)
+        elif ctrl and vk == 83:
+            self._dispatch(A_SAVE_AS if shift else A_SAVE, 0)
+        elif ctrl and vk == 78:
+            self._dispatch(A_NEW, 0)
+        elif ctrl and vk == 79:
+            self._dispatch(A_OPEN_FILE, 0)
+        elif ctrl and vk == 87:
+            self._dispatch(A_CLOSE_TAB, 0)
+        elif ctrl and vk == 66:
+            self._dispatch(A_BUILD, 0)
+        elif ctrl and vk == 74:
+            self._dispatch(A_TOGGLE_PANEL, 0)
+        elif ctrl and vk == 81:
+            self._dispatch(A_EXIT, 0)
+        elif ctrl and vk == 188:
+            self._dispatch(A_SETTINGS, 0)
+        elif ctrl and (vk == host.VK_OEM_PLUS or vk == 107):
+            self._dispatch(A_FONT_UP, 0)
+        elif ctrl and (vk == host.VK_OEM_MINUS or vk == 109):
+            self._dispatch(A_FONT_DOWN, 0)
+        elif ctrl and vk == 48:
+            self._dispatch(A_FONT_RESET, 0)
+        elif ctrl and vk == host.VK_TAB:
+            if len(self.tabs) > 1:
+                var n = len(self.tabs)
+                var k = self.active + (-1 if shift else 1)
+                while k < 0:
+                    k += n
+                k = k % n
+                self.activate(k)
+        elif ctrl and (vk == host.VK_PRIOR or vk == host.VK_NEXT):
+            if len(self.tabs) > 1:
+                var n = len(self.tabs)
+                var k = self.active + (-1 if vk == host.VK_PRIOR else 1)
+                while k < 0:
+                    k += n
+                k = k % n
+                self.activate(k)
+
+    def _on_sci(mut self, code: Int, b: Int, c: Int, d: Int) -> None:
+        if not self.has_tab():
+            return
+        if code == host.SCIN_CHARADDED:
+            self.tabs[self.active].dirty = True
+            self.refresh_lex()
+            self._update_title()
+            self.dirty = True
+        elif code == host.SCIN_SAVEPOINTREACHED:
+            self.tabs[self.active].dirty = False
+            self._update_title()
+            self.dirty = True
+        elif code == host.SCIN_SAVEPOINTLEFT:
+            self.tabs[self.active].dirty = True
+            self._update_title()
+            self.dirty = True
+        elif code == host.SCIN_MODIFIED:
+            if (c & 0x3) != 0:
+                self.tabs[self.active].dirty = True
+                self._update_title()
+                self.dirty = True
+
+    def _on_event(mut self, ev: List[Int32]) -> None:
+        var t = Int(ev[0])
+        if t == host.EV_MOUSE_MOVE:
+            if Int(ev[7]) == 1:
+                self._popup_mouse_move(Int(ev[1]), Int(ev[2]))
+            else:
+                self.mx = Int(ev[1])
+                self.my = Int(ev[2])
+                if self.drag != 0:
+                    self._drag_move()
+                else:
+                    var idx = find_hit(self.hits, self.mx, self.my)
+                    if idx != self.hot:
+                        self.hot = idx
+                        self._set_hover_cursor()
+                        self.dirty = True
+        elif t == host.EV_MOUSE_DOWN:
+            if Int(ev[7]) == 1:
+                self._popup_mouse_down(Int(ev[1]), Int(ev[2]), Int(ev[3]))
+            else:
+                self._main_mouse_down(Int(ev[1]), Int(ev[2]), Int(ev[3]))
+        elif t == host.EV_MOUSE_UP:
+            if self.drag != 0:
+                self.drag = 0
+                self.dirty = True
+        elif t == host.EV_MOUSE_LEAVE:
+            if self.hot >= 0:
+                self.hot = -1
+                host.set_cursor(host.CURSOR_ARROW)
+                self.dirty = True
+        elif t == host.EV_KEY_DOWN:
+            self._on_key(Int(ev[3]), Int(ev[4]))
+        elif t == host.EV_CHAR:
+            self._on_char(Int(ev[3]))
+        elif t == host.EV_SCI:
+            self._on_sci(Int(ev[3]), Int(ev[4]), Int(ev[5]), Int(ev[6]))
+        elif t == host.EV_TICK:
+            if self.job_active():
+                self.dirty = True
+        elif t == host.EV_RESIZE:
+            var nd = Int(ev[5])
+            if nd != self.dpi and nd > 0:
+                self.dpi = nd
+                self.reconfigure_editor()
+            self.dirty = True
+        elif t == host.EV_FOCUS_IN or t == host.EV_FOCUS_OUT:
+            self.dirty = True
+        elif t == host.EV_DEACTIVATE:
+            if self.popup_kind == POPUP_MENU or self.popup_kind == POPUP_CONFIG:
+                self.close_popup()
+        elif t == host.EV_QUIT:
+            self._request_quit()
+
+    # ---------------------------------------------------------------- loop
+
+    def loop(mut self) raises:
+        var ev = List[Int32](length=8, fill=0)
+        self.dirty = True
+        while not self.quit_requested:
+            _ = host.pump(16)
+            while host.next_event(ev):
+                self._on_event(ev)
+            if self.job_active():
+                var before_len = self.job.output.byte_length()
+                var finished = poll_job(self.job)
+                if self.job.output.byte_length() != before_len:
+                    self.dirty = True
+                if finished:
+                    self._on_job_finished()
+            if self.has_tab():
+                var pl = self.tabs[self.active].line
+                var pc = self.tabs[self.active].col
+                self._poll_caret()
+                if self.tabs[self.active].line != pl or self.tabs[self.active].col != pc:
+                    self.dirty = True
+            if self.dirty:
+                self.dirty = False
+                self.draw()
+
+    # -------------------------------------------------------------- drawing
+
+    def _btn(
+        mut self,
+        c: Canvas,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        action: Int,
+        arg: Int,
+        label: String,
+        icon: Int,
+        kind: Int,
+        enabled: Bool,
+    ) -> None:
+        var th = self.theme.copy()
+        var hov = (
+            self.hot >= 0
+            and self.mx >= x
+            and self.mx < x + w
+            and self.my >= y
+            and self.my < y + h
+        )
+        if kind == 1:
+            var bg = th.accent
+            if not enabled:
+                bg = th.surface
+            c.rect(x, y, w, h, bg, 6)
+            if enabled and hov:
+                c.rect(x, y, w, h, 0x22FFFFFF, 6)
+            var fg = th.accent_fg
+            if not enabled:
+                fg = th.text_dim
+            var tx = x
+            if icon > 0:
+                icons.draw_icon(c, icon, x + 16, y + h // 2, 13, fg)
+                tx = x + 28
+            c.text(label, tx, y, w - (tx - x) - 8, h, 13.0, 600, fg, LEFT | VCENTER | ELLIPSIS)
+        else:
+            var bg = th.surface
+            if enabled and hov:
+                bg = th.hover
+            c.rect(x, y, w, h, bg, 6)
+            c.outline(x, y, w, h, th.border, 6)
+            var fg = th.text
+            if not enabled:
+                fg = th.text_dim
+            if hov and enabled and kind == 3:
+                fg = th.error
+            var tx = x
+            if icon > 0:
+                icons.draw_icon(c, icon, x + 16, y + h // 2, 13, fg)
+                tx = x + 28
+            c.text(label, tx, y, w - (tx - x) - 8, h, 12.5, 500, fg, LEFT | VCENTER | ELLIPSIS)
+        self.hits.append(Hit(x, y, w, h, action, arg))
+
+    def _place_sci(mut self, x: Int, y: Int, w: Int, h: Int) -> None:
+        if self.has_tab() and w > 20 and h > 20:
+            if not self.sci_visible:
+                host.sci_show(True)
+                self.sci_visible = True
+            if x != self.sci_x or y != self.sci_y or w != self.sci_w or h != self.sci_h:
+                host.sci_set_rect(x, y, w, h)
+                self.sci_x = x
+                self.sci_y = y
+                self.sci_w = w
+                self.sci_h = h
+            if self.want_sci_focus:
+                self.want_sci_focus = False
+                host.sci_focus()
+        else:
+            if self.sci_visible:
+                host.sci_show(False)
+                self.sci_visible = False
+
+    def _write_ui_dump(self) -> None:
+        var out = String()
+        out += "window " + String(self.w) + " " + String(self.h) + "\n"
+        if self.sci_visible:
+            out += (
+                "editor "
+                + String(self.sci_x)
+                + " "
+                + String(self.sci_y)
+                + " "
+                + String(self.sci_w)
+                + " "
+                + String(self.sci_h)
+                + "\n"
+            )
+        for k in range(len(self.hits)):
+            var h = self.hits[k].copy()
+            out += (
+                String(h.action)
+                + " "
+                + String(h.arg)
+                + " "
+                + String(h.x)
+                + " "
+                + String(h.y)
+                + " "
+                + String(h.w)
+                + " "
+                + String(h.h)
+                + "\n"
+            )
+        if self.popup_kind > 0:
+            out += (
+                "popup "
+                + String(self.popup_kind)
+                + " "
+                + String(self.popup_x)
+                + " "
+                + String(self.popup_y)
+                + " "
+                + String(self.popup_w)
+                + " "
+                + String(self.popup_h)
+                + "\n"
+            )
+            if self.popup_kind == POPUP_MENU or self.popup_kind == POPUP_CONFIG:
+                var yy = 6
+                for k in range(len(self.popup_items)):
+                    if self.popup_items[k].kind == 1:
+                        yy += 9
+                    else:
+                        out += "m " + String(k) + " " + String(yy) + " 26\n"
+                        yy += 26
+            else:
+                for k in range(len(self.popup_hits)):
+                    var h = self.popup_hits[k].copy()
+                    out += (
+                        "p "
+                        + String(h.action)
+                        + " "
+                        + String(h.arg)
+                        + " "
+                        + String(h.x)
+                        + " "
+                        + String(h.y)
+                        + " "
+                        + String(h.w)
+                        + " "
+                        + String(h.h)
+                        + "\n"
+                    )
+        _ = host.fs_write(self.dump_path, out)
+
+    def draw(mut self) -> None:
+        var buf = List[Int32](length=2, fill=0)
+        host.client_size(buf)
+        self.w = Int(buf[0])
+        self.h = Int(buf[1])
+        if self.w <= 0 or self.h <= 0:
+            return
+        self.hits = List[Hit]()
+        var th = self.theme.copy()
+        host.frame_begin(0)
+        host.set_surface_bg(0, th.bg)
+        var c = Canvas(0, th)
+        c.rect(0, 0, self.w, self.h, th.bg)
+
+        var act_w = ACTBAR_W
+        var body_top = BODY_TOP
+        var body_bottom = self.h - SB_H
+        if body_bottom < body_top + 60:
+            body_bottom = body_top + 60
+        var eff_sidebar = self.sidebar_open and self.w >= 760
+        var side_w = self.sidebar_w if eff_sidebar else 0
+        if side_w > self.w - act_w - 260:
+            side_w = max(150, self.w - act_w - 260)
+        var ed_x = act_w + side_w
+        var ed_w = self.w - ed_x
+        var ph = 0
+        if self.panel_open:
+            ph = self.panel_h
+            var max_ph = max(80, body_bottom - body_top - 160)
+            ph = clamp_int(ph, 80, max_ph)
+            if ph > body_bottom - body_top:
+                ph = body_bottom - body_top
+        self.panel_h_cur = ph
+        var panel_y = body_bottom - ph
+        var ed_bottom = panel_y if self.panel_open else body_bottom
+        var tabbar_y = body_top
+        var ed_sci_y = tabbar_y + TABBAR_H
+        var ed_sci_h = ed_bottom - ed_sci_y
+
+        # --- menu bar
+        c.rect(0, 0, self.w, MB_H, th.panel)
+        c.line(0, MB_H - 1, self.w, MB_H - 1, th.border_soft)
+        icons.logo(c, 20, 16, 15, th.accent, th.accent_fg)
+        c.text("MoCharm", 34, 0, 72, MB_H, 13.0, 700, th.text, LEFT | VCENTER)
+        var labels = List[String]()
+        labels.append("File")
+        labels.append("Edit")
+        labels.append("View")
+        labels.append("Run")
+        labels.append("Help")
+        var mx0 = 108
+        for i in range(5):
+            var lw = c.text_w(labels[i], 13.0, 500) + 22
+            var hovered = (
+                self.hot >= 0 and self.mx >= mx0 and self.mx < mx0 + lw and self.my >= 3 and self.my < MB_H - 3
+            )
+            if self.popup_kind == POPUP_MENU and self.menu_which == i:
+                c.rect(mx0, 4, lw, MB_H - 8, th.active, 5)
+            elif hovered:
+                c.rect(mx0, 4, lw, MB_H - 8, th.hover, 5)
+            c.text(labels[i], mx0, 0, lw, MB_H, 13.0, 500, th.text, CENTER | VCENTER)
+            self.hits.append(Hit(mx0, 0, lw, MB_H, A_MENU_FILE + i, mx0))
+            mx0 += lw + 2
+        # right: SDK indicator
+        var sdk_txt = "No SDK"
+        var sdk_col = th.error
+        if self.sdk.found and self.sdk.runtime_found:
+            sdk_txt = "SDK ready"
+            sdk_col = th.success
+        elif self.sdk.found:
+            sdk_txt = "SDK partial"
+            sdk_col = th.warning
+        var stw = c.text_w(sdk_txt, 11.5, 600)
+        var sx = self.w - 14 - stw
+        var sdot_x = sx - 10
+        c.circle(sdot_x, 16, 3, sdk_col)
+        c.text(sdk_txt, sx, 0, stw + 2, MB_H, 11.5, 600, sdk_col, LEFT | VCENTER)
+        self.hits.append(Hit(sdot_x - 12, 4, stw + 34, MB_H - 8, A_SETTINGS, 0))
+
+        # --- toolbar
+        var tby = MB_H
+        c.rect(0, tby, self.w, TB_H, th.bg)
+        c.line(0, tby + TB_H - 1, self.w, tby + TB_H - 1, th.border_soft)
+        var by = tby + 8
+        var bh = 28
+        var bx = 10
+        var running = self.job_active()
+        # Run button with shortcut chip
+        var rw = 98
+        var r_enabled = not running
+        var r_bg = th.accent if r_enabled else th.surface
+        c.rect(bx, by, rw, bh, r_bg, 6)
+        var r_hov = self.hot >= 0 and self.mx >= bx and self.mx < bx + rw and self.my >= by and self.my < by + bh
+        if r_enabled and r_hov:
+            c.rect(bx, by, rw, bh, 0x22FFFFFF, 6)
+        var r_fg = th.accent_fg if r_enabled else th.text_dim
+        icons.draw_icon(c, icons.ICON_RUN, bx + 16, by + 14, 12, r_fg)
+        c.text("Run", bx + 27, by, 36, bh, 13.0, 600, r_fg, LEFT | VCENTER)
+        if r_enabled:
+            c.rect(bx + 63, by + 6, 26, 16, 0x26000000, 4)
+        c.text("F5", bx + 63, by + 6, 26, 16, 10.5, 600, r_fg, CENTER | VCENTER)
+        self.hits.append(Hit(bx, by, rw, bh, A_RUN, 0))
+        bx += rw + 8
+        self._btn(c, bx, by, 90, bh, A_BUILD, 0, "Build", icons.ICON_BUILD, 0, not running)
+        bx += 90 + 8
+        self._btn(c, bx, by, 108, bh, A_RUN_EXE, 0, "Run EXE", icons.ICON_RUN, 0, not running)
+        bx += 108 + 8
+        self._btn(c, bx, by, 82, bh, A_STOP, 0, "Stop", icons.ICON_STOP, 3, running)
+        bx += 82 + 12
+        c.line(bx, by + 4, bx, by + bh - 4, th.border_soft)
+        bx += 12
+        # config pill
+        var cfg_w = 124
+        var cfg_txt = config_label(self.settings.config)
+        c.rect(bx, by, cfg_w, bh, th.hover if (self.popup_kind == POPUP_CONFIG or (self.hot >= 0 and self.mx >= bx and self.mx < bx + cfg_w and self.my >= by and self.my < by + bh)) else th.surface, 6)
+        c.outline(bx, by, cfg_w, bh, th.border, 6)
+        c.text(cfg_txt, bx + 12, by, 72, bh, 12.5, 500, th.text, LEFT | VCENTER)
+        icons.draw_icon(c, icons.ICON_CHEV_DOWN, bx + cfg_w - 16, by + 14, 10, th.text_soft)
+        self.hits.append(Hit(bx, by, cfg_w, bh, A_CONFIG_COMBO, bx))
+        # spinner + label
+        if running:
+            var spin = "Building " if self.job.kind == JOB_BUILD else "Running "
+            var jl = self.job.label
+            var lw = min(230, max(80, c.text_w(jl, 12.0, 500)))
+            var lx = self.w - 16 - lw
+            if lx > bx + cfg_w + 20:
+                var ang = Float32((self.frame_no * 24) % 360)
+                var rad = Float32(ang * 3.14159265 / 180.0)
+                c.circle(lx - 16, by + 14, 6, with_alpha(th.accent, 55), 1)
+                c.arc(lx - 16, by + 14, 6, rad, Float32(1.9), th.accent, 2)
+                c.text(jl, lx, by, lw, bh, 12.0, 500, th.text_soft, LEFT | VCENTER | ELLIPSIS)
+                _ = spin
+
+        # --- activity bar
+        var ab_y = body_top
+        var ab_h = body_bottom - body_top
+        c.rect(0, ab_y, act_w, ab_h, th.panel)
+        c.line(act_w - 1, ab_y, act_w - 1, body_bottom, th.border_soft)
+        var act_items = List[Int]()
+        var act_icons = List[Int]()
+        var act_actions = List[Int]()
+        var act_args = List[Int]()
+        var act_cys = List[Int]()
+        act_icons.append(icons.ICON_FILES)
+        act_actions.append(A_ACT_FILES)
+        act_args.append(0)
+        act_cys.append(ab_y + 22)
+        act_icons.append(icons.ICON_PANEL)
+        act_actions.append(A_ACT_RUN)
+        act_args.append(0)
+        act_cys.append(ab_y + 64)
+        act_icons.append(icons.ICON_SUN)
+        act_actions.append(A_TOGGLE_THEME)
+        act_args.append(0)
+        act_cys.append(body_bottom - 70)
+        act_icons.append(icons.ICON_GEAR)
+        act_actions.append(A_ACT_SETTINGS)
+        act_args.append(0)
+        act_cys.append(body_bottom - 28)
+        for i in range(len(act_icons)):
+            var icon = act_icons[i]
+            var act = act_actions[i]
+            var arg = act_args[i]
+            var cy = act_cys[i]
+            var ix = 6
+            var iy = cy - 17
+            var iw = 32
+            var ih = 34
+            var hov = self.hot >= 0 and self.mx >= ix and self.mx < ix + iw and self.my >= iy and self.my < iy + ih
+            var selected = False
+            if act == A_ACT_FILES and eff_sidebar:
+                selected = True
+            elif act == A_ACT_RUN and self.panel_open:
+                selected = True
+            if selected:
+                c.rect(ix + 3, iy, iw - 6, ih, th.active, 6)
+                c.rect(0, cy - 11, 2, 22, th.accent, 1)
+            elif hov:
+                c.rect(ix + 3, iy, iw - 6, ih, th.hover, 6)
+            var ic = th.text if selected else th.text_soft
+            if act == A_ACT_SETTINGS and self.popup_kind == POPUP_SETTINGS:
+                ic = th.accent
+            icons.draw_icon(c, icon, 22, cy, 17, ic)
+            self.hits.append(Hit(ix, iy, iw, ih, act, arg))
+
+        # --- sidebar
+        if eff_sidebar and side_w > 0:
+            var sx0 = act_w
+            c.rect(sx0, body_top, side_w, body_bottom - body_top, th.panel)
+            c.line(sx0 + side_w - 1, body_top, sx0 + side_w - 1, body_bottom, th.border_soft)
+            c.text("EXPLORER", sx0 + 14, body_top + 6, side_w - 90, 28, 10.5, 700, th.text_dim, LEFT | VCENTER)
+            # header buttons
+            var obx = sx0 + side_w - 60
+            var ob_hov = self.hot >= 0 and self.mx >= obx and self.mx < obx + 24 and self.my >= body_top + 8 and self.my < body_top + 32
+            if ob_hov:
+                c.rect(obx, body_top + 8, 24, 24, th.hover, 5)
+            icons.draw_icon(c, icons.ICON_OPEN, obx + 12, body_top + 20, 14, th.text_soft)
+            self.hits.append(Hit(obx, body_top + 8, 24, 24, A_OPEN_FOLDER, 0))
+            var rbx = sx0 + side_w - 32
+            var rb_hov = self.hot >= 0 and self.mx >= rbx and self.mx < rbx + 24 and self.my >= body_top + 8 and self.my < body_top + 32
+            if rb_hov:
+                c.rect(rbx, body_top + 8, 24, 24, th.hover, 5)
+            icons.draw_icon(c, icons.ICON_REFRESH, rbx + 12, body_top + 20, 13, th.text_soft)
+            self.hits.append(Hit(rbx, body_top + 8, 24, 24, A_REFRESH_TREE, 0))
+            # project header
+            var proj_y = body_top + 38
+            if self.project.root.byte_length() > 0:
+                c.text(self.project.name().upper(), sx0 + 14, proj_y, side_w - 24, 24, 11.0, 600, th.text, LEFT | VCENTER | ELLIPSIS)
+            else:
+                c.text("NO FOLDER OPENED", sx0 + 14, proj_y, side_w - 24, 24, 11.0, 600, th.text_dim, LEFT | VCENTER | ELLIPSIS)
+            c.clip(sx0, body_top + 64, side_w - 1, body_bottom - body_top - 64)
+            if self.project.root.byte_length() == 0:
+                c.text("Open a folder to browse project files.", sx0 + 16, proj_y + 34, side_w - 32, 22, 12.0, 400, th.text_soft, LEFT | VCENTER | ELLIPSIS)
+                self._btn(c, side_w + sx0, proj_y + 66, min(160, side_w - 32), 30, A_OPEN_FOLDER, 0, "Open Folder", icons.ICON_FOLDER, 1, True)
+            else:
+                var rows_y = proj_y + 26
+                var active_path = String()
+                if self.has_tab():
+                    active_path = self.tabs[self.active].path
+                for k in range(len(self.project.rows)):
+                    var ry = rows_y + k * TREE_ROW_H
+                    if ry + TREE_ROW_H > body_bottom:
+                        break
+                    var row = self.project.rows[k].copy()
+                    var sel = active_path.byte_length() > 0 and path_eq(active_path, row.path) and not row.is_dir
+                    var hov = self.hot >= 0 and self.mx >= sx0 and self.mx < sx0 + side_w and self.my >= ry and self.my < ry + TREE_ROW_H
+                    if sel:
+                        c.rect(sx0, ry, side_w - 3, TREE_ROW_H, th.active, 0)
+                        c.rect(sx0, ry, 2, TREE_ROW_H, th.accent, 0)
+                    elif hov:
+                        c.rect(sx0, ry, side_w - 3, TREE_ROW_H, th.hover, 0)
+                    var ix0 = sx0 + 10 + row.depth * 12
+                    if row.is_dir:
+                        icons.draw_icon(c, icons.ICON_CHEV_DOWN if row.expanded else icons.ICON_CHEV_RIGHT, ix0 + 6, ry + 12, 10, th.text_soft)
+                        icons.draw_icon(c, icons.ICON_FOLDER, ix0 + 22, ry + 12, 14, th.accent)
+                    else:
+                        var is_mojo = ext_lower(row.name) == ".mojo"
+                        icons.draw_icon(c, icons.ICON_FILE, ix0 + 22, ry + 12, 14, th.accent if is_mojo else th.text_soft)
+                    c.text(row.name, ix0 + 34, ry, max(20, side_w - (ix0 - sx0) - 42), TREE_ROW_H, 12.5, 500 if sel else 400, th.text if row.is_dir or sel else th.text_soft, LEFT | VCENTER | ELLIPSIS)
+                    self.hits.append(Hit(sx0, ry, side_w - 3, TREE_ROW_H, A_TREE, k))
+            c.unclip()
+            # drag handle
+            c.rect(sx0 + side_w - 2, body_top, 4, body_bottom - body_top, with_alpha(th.accent, 1), 0)
+            self.hits.append(Hit(sx0 + side_w - 3, body_top, 6, body_bottom - body_top, A_DRAG_SIDEBAR, 0))
+            self.hits.append(Hit(sx0 + side_w - 3, body_top, 6, body_bottom - body_top, A_DRAG_SIDEBAR, 0))
+        else:
+            # invisible drag handle when sidebar hidden? none
+            _ = 0
+
+        # --- editor region
+        if ed_w < 120:
+            ed_w = 120
+            ed_x = self.w - ed_w
+        if len(self.tabs) == 0:
+            # start screen over full editor area
+            var top0 = body_top
+            var bot0 = body_bottom
+            c.rect(ed_x, top0, ed_w, bot0 - top0, th.editor_bg)
+            var cx = ed_x + ed_w // 2
+            var mid = (top0 + bot0) // 2
+            var cy0 = mid - 130
+            icons.logo(c, cx, cy0, 58, th.accent, th.accent_fg)
+            c.text("MoCharm", ed_x, cy0 + 38, ed_w, 36, 26.0, 700, th.text, CENTER | VCENTER)
+            c.text("A native Mojo IDE for Windows", ed_x, cy0 + 74, ed_w, 22, 13.5, 400, th.text_soft, CENTER | VCENTER)
+            var bw1 = 126
+            var bw2 = 134
+            var bw3 = 144
+            var gap = 10
+            var total_w = bw1 + bw2 + bw3 + gap * 2
+            if ed_w >= total_w + 40:
+                var bxx = cx - total_w // 2
+                var byy = cy0 + 114
+                self._btn(c, bxx, byy, bw1, 34, A_START_NEW, 0, "New File", icons.ICON_NEW, 1, True)
+                bxx += bw1 + gap
+                self._btn(c, bxx, byy, bw2, 34, A_START_OPEN, 0, "Open File...", icons.ICON_OPEN, 0, True)
+                bxx += bw2 + gap
+                self._btn(c, bxx, byy, bw3, 34, A_START_FOLDER, 0, "Open Folder...", icons.ICON_FOLDER, 0, True)
+            else:
+                var bxx = cx - 110
+                var byy = cy0 + 110
+                self._btn(c, bxx, byy, 220, 32, A_START_NEW, 0, "New File", icons.ICON_NEW, 1, True)
+                self._btn(c, bxx, byy + 40, 220, 32, A_START_OPEN, 0, "Open File...", icons.ICON_OPEN, 0, True)
+                self._btn(c, bxx, byy + 80, 220, 32, A_START_FOLDER, 0, "Open Folder...", icons.ICON_FOLDER, 0, True)
+            var hint_y = cy0 + 166
+            c.text("Ctrl+N  New     Ctrl+O  Open     F5  Run     Ctrl+B  Build     F1  About", ed_x + 20, hint_y, ed_w - 40, 22, 11.5, 400, th.text_dim, CENTER | VCENTER | ELLIPSIS)
+            if not self.sdk.found or not self.sdk.runtime_found:
+                _ = hint_y
+            self._place_sci(ed_x, ed_sci_y, ed_w, ed_sci_h)
+        else:
+            # tab bar
+            c.rect(ed_x, tabbar_y, ed_w, TABBAR_H, th.panel_alt)
+            c.line(ed_x, tabbar_y + TABBAR_H - 1, ed_x + ed_w, tabbar_y + TABBAR_H - 1, th.border_soft)
+            var nt = len(self.tabs)
+            var tw = 190
+            if nt > 1:
+                tw = min(190, max(110, ed_w // nt))
+            if tw > ed_w:
+                tw = ed_w
+            c.clip(ed_x, tabbar_y, ed_w, TABBAR_H)
+            for i in range(nt):
+                var tx = ed_x + i * tw
+                if tx >= ed_x + ed_w:
+                    break
+                var tab = self.tabs[i].copy()
+                var is_act = i == self.active
+                var t_hov = self.hot >= 0 and self.mx >= tx and self.mx < tx + tw and self.my >= tabbar_y and self.my < tabbar_y + TABBAR_H
+                if is_act:
+                    c.rect(tx, tabbar_y, tw, TABBAR_H, th.editor_bg, 0)
+                    c.rect(tx, tabbar_y, tw, 2, th.accent, 0)
+                elif t_hov:
+                    c.rect(tx, tabbar_y, tw, TABBAR_H, th.hover, 0)
+                c.line(tx + tw - 1, tabbar_y, tx + tw - 1, tabbar_y + TABBAR_H, th.border_soft)
+                var is_mojo = ext_lower(tab.name) == ".mojo"
+                icons.draw_icon(c, icons.ICON_FILE, tx + 16, tabbar_y + 17, 13, th.accent if is_mojo else th.text_soft)
+                var name_col = th.text if is_act else th.text_soft
+                c.text(tab.name, tx + 28, tabbar_y, tw - 28 - 30, TABBAR_H, 12.5, 500 if is_act else 400, name_col, LEFT | VCENTER | ELLIPSIS)
+                if tab.dirty:
+                    c.circle(tx + tw - 22, tabbar_y + 17, 3, th.accent)
+                if t_hov or not tab.dirty:
+                    icons.draw_icon(c, icons.ICON_CLOSE, tx + tw - 13, tabbar_y + 17, 10, th.text_soft if not t_hov else th.text)
+                self.hits.append(Hit(tx, tabbar_y, max(1, tw - 28), TABBAR_H, A_TAB, i))
+                self.hits.append(Hit(tx + tw - 28, tabbar_y + 6, 26, TABBAR_H - 12, A_TAB_CLOSE, i))
+            c.unclip()
+            # editor backdrop
+            c.rect(ed_x, ed_sci_y, ed_w, ed_sci_h, th.editor_bg)
+            self._place_sci(ed_x, ed_sci_y, ed_w, ed_sci_h)
+
+        # --- bottom panel
+        if self.panel_open and ph > 0 and ed_w > 0:
+            var py = panel_y
+            c.rect(ed_x, py, ed_w, ph, th.panel_alt)
+            c.line(ed_x, py, ed_x + ed_w, py, th.border)
+            var p_tab_names = List[String]()
+            p_tab_names.append("PROBLEMS")
+            p_tab_names.append("OUTPUT")
+            p_tab_names.append("TERMINAL")
+            var hx = ed_x + 8
+            for i in range(3):
+                var lw = c.text_w(p_tab_names[i], 11.5, 600)
+                var item_w = lw + 20
+                if i == 0 and len(self.diags) > 0:
+                    item_w += 20
+                var hover = self.hot >= 0 and self.mx >= hx and self.mx < hx + item_w and self.my >= py + 4 and self.my < py + PANEL_HEAD_H - 2
+                var is_act = self.bottom_tab == i
+                var col = th.text if is_act else (th.text if hover else th.text_dim)
+                c.text(p_tab_names[i], hx + 10, py + 2, lw + 2, PANEL_HEAD_H - 4, 11.5, 600, col, LEFT | VCENTER)
+                if i == 0 and len(self.diags) > 0:
+                    var errs = count_errors(self.diags)
+                    var bad = errs if errs > 0 else len(self.diags)
+                    var badge = String(bad)
+                    var bw = max(16, c.text_w(badge, 10.0, 700) + 8)
+                    var bcol = th.error if errs > 0 else th.warning
+                    c.rect(hx + 10 + lw + 4, py + 8, bw, 15, with_alpha(bcol, 40), 7)
+                    c.text(badge, hx + 10 + lw + 4, py + 8, bw, 15, 10.0, 700, bcol, CENTER | VCENTER)
+                if is_act:
+                    c.rect(hx + 7, py + PANEL_HEAD_H - 3, item_w - 14, 2, th.accent, 1)
+                self.hits.append(Hit(hx, py + 4, item_w, PANEL_HEAD_H - 8, A_PANEL_TAB, i))
+                hx += item_w + 4
+            # close X
+            var cbx = ed_x + ed_w - 30
+            var c_hov = self.hot >= 0 and self.mx >= cbx and self.mx < cbx + 22 and self.my >= py + 5 and self.my < py + 27
+            if c_hov:
+                c.rect(cbx, py + 5, 22, 22, th.hover, 5)
+            icons.draw_icon(c, icons.ICON_CLOSE, cbx + 11, py + 16, 11, th.text if c_hov else th.text_soft)
+            self.hits.append(Hit(cbx, py + 5, 22, 22, A_PANEL_CLOSE, 0))
+            # content
+            var cy_p = py + PANEL_HEAD_H
+            var ch_p = ph - PANEL_HEAD_H - 2
+            c.clip(ed_x, cy_p, ed_w, ch_p)
+            if self.bottom_tab == 0:
+                if len(self.diags) == 0:
+                    c.text("No problems detected in the open files.", ed_x + 18, cy_p + 12, ed_w - 36, 22, 12.5, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
+                else:
+                    for i in range(len(self.diags)):
+                        var ry = cy_p + i * DIAG_ROW_H
+                        if ry + DIAG_ROW_H > cy_p + ch_p:
+                            break
+                        var d = self.diags[i].copy()
+                        var hov = self.hot >= 0 and self.mx >= ed_x and self.mx < ed_x + ed_w and self.my >= ry and self.my < ry + DIAG_ROW_H
+                        if hov:
+                            c.rect(ed_x, ry, ed_w, DIAG_ROW_H, th.hover, 0)
+                        var ic_col = th.error if d.severity == 0 else th.warning
+                        icons.draw_icon(c, icons.ICON_ERROR if d.severity == 0 else icons.ICON_WARNING, ed_x + 18, ry + DIAG_ROW_H // 2, 13, ic_col)
+                        var meta = file_name(d.path) + ":" + String(d.line) + ":" + String(d.col)
+                        var mw = min(c.text_w(meta, 12.0, 500) + 16, max(80, ed_w // 2))
+                        c.text(meta, ed_x + 34, ry, mw, DIAG_ROW_H, 12.0, 500, th.text_soft, LEFT | VCENTER | ELLIPSIS)
+                        c.text(d.message, ed_x + 34 + mw, ry, max(20, ed_w - 34 - mw - 12), DIAG_ROW_H, 12.5, 400, th.text, LEFT | VCENTER | ELLIPSIS)
+                        self.hits.append(Hit(ed_x, ry, ed_w, DIAG_ROW_H, A_DIAG, i))
+            elif self.bottom_tab == 1:
+                var disp = String()
+                if self.job.kind != JOB_NONE:
+                    disp = "$ " + self.job.cmdline + "\n\n" + self.job.output
+                if disp.byte_length() == 0:
+                    c.text("No output yet. Press F5 to run the current file or Ctrl+B to build an executable.", ed_x + 18, cy_p + 12, ed_w - 36, 22, 12.5, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
+                else:
+                    var lines = split_lines(disp)
+                    var nl = len(lines)
+                    while nl > 0 and lines[nl - 1].byte_length() == 0:
+                        nl -= 1
+                    var line_h = 17
+                    var rows = max(1, (ch_p - 12) // line_h)
+                    var start = nl - rows
+                    if start < 0:
+                        start = 0
+                    var ly = cy_p + 6
+                    for i in range(start, nl):
+                        var line = lines[i]
+                        if line.byte_length() > 0 and Int(line.unsafe_ptr()[line.byte_length() - 1]) == 13:
+                            line = substr(line, 0, line.byte_length() - 1)
+                        var col = th.text
+                        if str_find(line, "error:") >= 0 or str_find(line, "error[") >= 0:
+                            col = th.error
+                        elif str_find(line, "warning:") >= 0:
+                            col = th.warning
+                        elif line.startswith("[MoCharm]"):
+                            col = th.accent
+                        elif line.startswith("$ "):
+                            col = th.text_soft
+                        c.text(line, ed_x + 14, ly, ed_w - 28, line_h, 12.0, 400, col, LEFT | VCENTER | ELLIPSIS, FONT_MONO)
+                        ly += line_h
+                        if ly > cy_p + ch_p:
+                            break
+            else:
+                c.text("Integrated terminal (ConPTY) is planned for a later milestone.", ed_x + 18, cy_p + 12, ed_w - 36, 22, 12.5, 400, th.text_soft, LEFT | VCENTER | ELLIPSIS)
+                c.text("Output from Run / Build streams into the OUTPUT tab above.", ed_x + 18, cy_p + 36, ed_w - 36, 22, 12.0, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
+            c.unclip()
+            # panel drag handle (top edge)
+            var phov = self.hot >= 0 and self.mx >= ed_x and self.mx < ed_x + ed_w and self.my >= py - 3 and self.my < py + 3
+            if phov or self.drag == 2:
+                c.rect(ed_x + ed_w // 2 - 18, py - 1, 36, 3, th.accent, 1)
+            c.rect(ed_x, py - 3, ed_w, 6, with_alpha(th.accent, 1), 0)
+            self.hits.append(Hit(ed_x, py - 3, ed_w, 6, A_DRAG_PANEL, 0))
+
+        # --- status bar
+        var sy = self.h - SB_H
+        c.rect(0, sy, self.w, SB_H, th.panel)
+        c.line(0, sy, self.w, sy, th.border)
+        # right side items
+        var right_items = List[String]()
+        var right_cols = List[UInt32]()
+        if self.has_tab():
+            right_items.append("Ln " + String(self.tabs[self.active].line) + ", Col " + String(self.tabs[self.active].col))
+            right_cols.append(th.text)
+        right_items.append("UTF-8")
+        right_cols.append(th.text_soft)
+        right_items.append("Mojo")
+        right_cols.append(th.text_soft)
+        if self.sdk.found:
+            right_items.append("SDK")
+            right_cols.append(th.success if self.sdk.runtime_found else th.warning)
+        else:
+            right_items.append("No SDK")
+            right_cols.append(th.error)
+        var rx = self.w - 12
+        for i in range(len(right_items)):
+            var ri = len(right_items) - 1 - i
+            var rw = c.text_w(right_items[ri], 11.5, 500)
+            rx -= rw
+            c.text(right_items[ri], rx, sy, rw + 2, SB_H, 11.5, 500, right_cols[ri], LEFT | VCENTER)
+            rx -= 14
+        # left side
+        var lx = 10
+        var cfg_s = config_label(self.settings.config)
+        var cw = c.text_w(cfg_s, 11.5, 600)
+        c.rect(lx, sy + 8, 6, 8, th.accent, 2)
+        c.text(cfg_s, lx + 11, sy, cw + 2, SB_H, 11.5, 600, th.accent, LEFT | VCENTER)
+        lx += 11 + cw + 10
+        c.line(lx, sy + 6, lx, sy + SB_H - 6, th.border_soft)
+        lx += 10
+        var msg = self.status_msg
+        var msg_col = th.text
+        if msg.byte_length() == 0:
+            if self.has_tab() and self.tabs[self.active].path.byte_length() > 0:
+                msg = self.tabs[self.active].path
+                msg_col = th.text_soft
+            elif self.has_tab():
+                msg = "New Mojo file (unsaved)"
+                msg_col = th.text_soft
+            else:
+                msg = "Ready"
+                msg_col = th.text_soft
+        var avail = max(20, rx - lx - 8)
+        c.text(msg, lx, sy, avail, SB_H, 11.5, 400, msg_col, LEFT | VCENTER | ELLIPSIS)
+        # sdk warning banner line above status when missing
+        if (not self.sdk.found or not self.sdk.runtime_found) and len(self.tabs) == 0 and ed_w > 0:
+            # nothing extra; handled in start screen below
+            _ = 0
+
+        host.frame_end(0)
+        self.frame_no += 1
+        if self.dump_path.byte_length() > 0:
+            self._write_ui_dump()
+
+    # ------------------------------------------------------------ popup UI
+
+    def _pbtn(
+        mut self,
+        c: Canvas,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        action: Int,
+        arg: Int,
+        label: String,
+        kind: Int,
+        selected: Bool,
+    ) -> None:
+        var th = self.theme.copy()
+        var idx = len(self.popup_hits)
+        var hov = self.popup_hot == idx
+        if kind == 1 or selected:
+            var bg = th.accent_tint if selected else th.accent
+            c.rect(x, y, w, h, bg, 6)
+            c.outline(x, y, w, h, th.accent, 6)
+            if hov:
+                c.rect(x, y, w, h, UInt32(0x22FFFFFF) if not selected else UInt32(0x18FFFFFF), 6)
+            var fg = th.accent if selected else th.accent_fg
+            c.text(label, x, y, w, h, 12.0, 600 if selected else 500, fg, CENTER | VCENTER | ELLIPSIS)
+        else:
+            c.rect(x, y, w, h, th.hover if hov else th.surface, 6)
+            c.outline(x, y, w, h, th.border, 6)
+            c.text(label, x, y, w, h, 12.0, 500, th.text, CENTER | VCENTER | ELLIPSIS)
+        self.popup_hits.append(Hit(x, y, w, h, action, arg))
+
+    def _field(
+        mut self,
+        c: Canvas,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        action: Int,
+        text: String,
+        focused: Bool,
+        focus_id: Int,
+    ) -> None:
+        var th = self.theme.copy()
+        var idx = len(self.popup_hits)
+        var hov = self.popup_hot == idx
+        c.rect(x, y, w, h, th.editor_bg, 6)
+        c.outline(x, y, w, h, th.accent if focused else (th.hover if hov else th.border), 6)
+        c.text(text, x + 9, y, w - 18, h, 12.5, 400, th.text, LEFT | VCENTER | ELLIPSIS)
+        if focused and self.field_focus == focus_id:
+            var tw = c.text_w(text, 12.5, 400)
+            var cx = x + 9 + tw + 1
+            if cx > x + w - 12:
+                cx = x + w - 12
+            if (self.frame_no // 30) % 2 == 0:
+                c.rect(cx, y + 6, 2, h - 12, th.accent, 1)
+        self.popup_hits.append(Hit(x, y, w, h, action, 0))
+
+    def draw_popup(mut self) -> None:
+        if self.popup_kind == 0:
+            return
+        var th = self.theme.copy()
+        host.frame_begin(1)
+        host.set_surface_bg(1, th.panel_alt)
+        var c = Canvas(1, th)
+        var pw = self.popup_w
+        var ph = self.popup_h
+        self.popup_hits = List[Hit]()
+        if self.popup_kind == POPUP_MENU or self.popup_kind == POPUP_CONFIG:
+            c.rect(0, 0, pw, ph, th.panel_alt, 8)
+            c.outline(0, 0, pw, ph, th.border, 8)
+            var yy = 6
+            for k in range(len(self.popup_items)):
+                var it = self.popup_items[k].copy()
+                if it.kind == 1:
+                    c.line(10, yy + 4, pw - 10, yy + 4, th.border_soft)
+                    yy += 9
+                else:
+                    var hov = self.popup_hot == k and it.enabled
+                    if hov:
+                        c.rect(4, yy, pw - 8, 26, th.active, 5)
+                    if self.popup_kind == POPUP_CONFIG and it.kind == 2:
+                        var checked = it.arg == self.settings.config
+                        if checked:
+                            icons.draw_icon(c, icons.ICON_CHECK, 18, yy + 13, 12, th.accent)
+                        c.text(it.label, 32, yy, pw - 44, 26, 12.5, 600 if checked else 400, th.text if checked else th.text_soft, LEFT | VCENTER | ELLIPSIS)
+                    else:
+                        var fg = th.text if it.enabled else th.text_dim
+                        c.text(it.label, 14, yy, pw - 28 - 56, 26, 13.0, 400, fg, LEFT | VCENTER | ELLIPSIS)
+                        if it.shortcut.byte_length() > 0:
+                            c.text(it.shortcut, pw - 14 - 80, yy, 80, 26, 12.0, 400, th.text_dim, RIGHT | VCENTER)
+                    yy += 26
+        elif self.popup_kind == POPUP_SETTINGS:
+            self._draw_settings(c, pw, ph)
+        elif self.popup_kind == POPUP_ABOUT:
+            self._draw_about(c, pw, ph)
+        host.frame_end(1)
+        if self.dump_path.byte_length() > 0:
+            self._write_ui_dump()
+
+    def _section(mut self, c: Canvas, txt: String, x: Int, y: Int, w: Int) -> None:
+        var th = self.theme.copy()
+        c.text(txt, x, y, w, 16, 10.5, 700, th.text_dim, LEFT | VCENTER)
+
+    def _draw_settings(mut self, c: Canvas, pw: Int, ph: Int) -> None:
+        var th = self.theme.copy()
+        c.rect(0, 0, pw, ph, th.panel_alt, 10)
+        c.outline(0, 0, pw, ph, th.border, 10)
+        icons.draw_icon(c, icons.ICON_GEAR, 28, 28, 17, th.accent)
+        c.text("Settings", 46, 12, pw - 100, 32, 16.0, 700, th.text, LEFT | VCENTER)
+        # close X
+        var hovx = self.popup_hot == len(self.popup_hits)
+        c.rect(pw - 40, 15, 26, 26, th.hover if hovx else th.panel_alt, 5)
+        icons.draw_icon(c, icons.ICON_CLOSE, pw - 27, 28, 12, th.text if hovx else th.text_soft)
+        self.popup_hits.append(Hit(pw - 40, 15, 26, 26, A_DLG_CLOSE, 0))
+
+        self._section(c, "APPEARANCE", 24, 52, pw - 48)
+        # theme row
+        c.text("Theme", 24, 72, 110, 28, 12.5, 400, th.text_soft, LEFT | VCENTER)
+        self._pbtn(c, 150, 72, 72, 28, A_DLG_THEME_DARK, 0, "Dark", 0, self.settings.theme == 0)
+        self._pbtn(c, 228, 72, 72, 28, A_DLG_THEME_LIGHT, 0, "Light", 0, self.settings.theme == 1)
+        # editor font row
+        c.text("Editor font", 24, 110, 118, 28, 12.5, 400, th.text_soft, LEFT | VCENTER)
+        self._field(c, 150, 110, 198, 28, A_DLG_FIELD_FONT, self.edit_font.copy(), True, 2)
+        self._pbtn(c, 356, 110, 100, 28, A_DLG_FONT_RESET, 0, "Default", 0, False)
+        # font size row
+        c.text("Font size", 24, 148, 118, 28, 12.5, 400, th.text_soft, LEFT | VCENTER)
+        self._pbtn(c, 150, 148, 28, 28, A_DLG_FONT_MINUS, 0, "-", 0, False)
+        var fs_txt = String(self.settings.font_size) + " px"
+        c.text(fs_txt, 180, 148, 56, 28, 13.0, 600, th.text, CENTER | VCENTER)
+        self._pbtn(c, 238, 148, 28, 28, A_DLG_FONT_PLUS, 0, "+", 0, False)
+        c.line(24, 192, pw - 24, 192, th.border_soft)
+        self._section(c, "BUILD", 24, 200, pw - 48)
+        c.text("Configuration", 24, 218, 118, 28, 12.5, 400, th.text_soft, LEFT | VCENTER)
+        self._pbtn(c, 150, 218, 72, 28, A_DLG_CONFIG_DEBUG, 0, "Debug", 0, self.settings.config == 0)
+        self._pbtn(c, 228, 218, 78, 28, A_DLG_CONFIG_RELEASE, 0, "Release", 0, self.settings.config == 1)
+        c.line(24, 260, pw - 24, 260, th.border_soft)
+        self._section(c, "MOJO SDK", 24, 268, pw - 48)
+        self._field(c, 24, 288, 340, 30, A_DLG_FIELD_SDK, self.edit_sdk.copy(), True, 1)
+        self._pbtn(c, 372, 288, 84, 30, A_DLG_BROWSE_SDK, 0, "Browse...", 0, False)
+        # status line
+        var sdk_ok = self.sdk.found
+        var status = "Mojo SDK not found. Set the path to mojo.cmd or use Auto-detect."
+        var sc = th.error
+        if sdk_ok:
+            if self.sdk.runtime_found:
+                status = "Detected: " + self.sdk.mojo_cmd
+                sc = th.success
+            else:
+                status = "Found " + self.sdk.mojo_cmd + " (runtime DLLs missing)"
+                sc = th.warning
+        c.circle(28, 342, 3, sc)
+        c.text(status, 38, 330, pw - 160, 24, 11.0, 400, sc, LEFT | VCENTER | ELLIPSIS)
+        self._pbtn(c, 396, 330, 60, 24, A_DLG_AUTODETECT, 0, "Auto", 0, False)
+        c.line(24, ph - 52, pw - 24, ph - 52, th.border_soft)
+        self._pbtn(c, 268, ph - 44, 96, 30, A_DLG_APPLY, 0, "Apply", 1, False)
+        self._pbtn(c, 372, ph - 44, 84, 30, A_DLG_CLOSE, 0, "Close", 0, False)
+
+    def _draw_about(mut self, c: Canvas, pw: Int, ph: Int) -> None:
+        var th = self.theme.copy()
+        c.rect(0, 0, pw, ph, th.panel_alt, 10)
+        c.outline(0, 0, pw, ph, th.border, 10)
+        icons.logo(c, 46, 46, 46, th.accent, th.accent_fg)
+        c.text("MoCharm", 82, 22, pw - 100, 32, 22.0, 700, th.text, LEFT | VCENTER)
+        c.text("Version 0.1.0", 82, 52, pw - 100, 20, 12.0, 400, th.text_soft, LEFT | VCENTER)
+        c.line(24, 88, pw - 24, 88, th.border_soft)
+        c.text("A native Mojo IDE for Windows.", 24, 98, pw - 48, 22, 12.5, 500, th.text, LEFT | VCENTER)
+        c.text("UI and application logic written in Mojo.", 24, 120, pw - 48, 22, 12.5, 400, th.text_soft, LEFT | VCENTER)
+        c.text("Platform layer: C++ with Direct2D, DirectWrite, Scintilla.", 24, 142, pw - 48, 22, 12.5, 400, th.text_soft, LEFT | VCENTER)
+        c.text("Scintilla 5.7 (BSD)  |  Mojo 1.4", 24, 166, pw - 48, 20, 11.0, 400, th.text_dim, LEFT | VCENTER)
+        self._pbtn(c, 24, ph - 46, 120, 30, A_GITHUB, 0, "GitHub", 0, False)
+        self._pbtn(c, pw - 108, ph - 46, 84, 30, A_DLG_ABOUT_CLOSE, 0, "Close", 1, False)
+
+
+def run_app() raises:
+    if not host.init():
+        print("MoCharm: host initialization failed")
+        return
+    var st = load_settings()
+    var ww = 1220
+    var wh = 780
+    if st.window_w >= 640:
+        ww = st.window_w
+    if st.window_h >= 460:
+        wh = st.window_h
+    if not host.window_create("MoCharm", ww, wh):
+        print("MoCharm: window creation failed")
+        return
+    host.set_min_size(720, 460)
+    var app = App(st, detect_sdk(st.sdk_path))
+    host.set_dark_title(app.theme.is_dark)
+    _ = host.sci_create()
+    host.sci_show(False)
+    app.reconfigure_editor()
+    app._restore_session()
+    app._open_cli()
+    app.loop()

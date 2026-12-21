@@ -1,0 +1,134 @@
+"""UI model types and action ids shared by the app and renderer."""
+
+from std.collections import List
+
+# --- layout metrics (logical px) -------------------------------------------
+comptime MB_H = 32
+comptime TB_H = 44
+comptime SB_H = 24
+comptime ACTBAR_W = 44
+comptime TABBAR_H = 34
+comptime PANEL_HEAD_H = 30
+comptime BODY_TOP = 76
+comptime TREE_ROW_H = 24
+comptime DIAG_ROW_H = 28
+
+# --- surface kinds ---------------------------------------------------------
+comptime POPUP_MENU = 1
+comptime POPUP_CONFIG = 2
+comptime POPUP_SETTINGS = 3
+comptime POPUP_ABOUT = 4
+
+# --- actions ---------------------------------------------------------------
+comptime A_NONE = 0
+comptime A_MENU_FILE = 1
+comptime A_MENU_EDIT = 2
+comptime A_MENU_VIEW = 3
+comptime A_MENU_RUN = 4
+comptime A_MENU_HELP = 5
+comptime A_MENU_SDK = 6
+
+comptime A_RUN = 10
+comptime A_BUILD = 11
+comptime A_STOP = 12
+comptime A_RUN_EXE = 13
+comptime A_CONFIG_COMBO = 14
+comptime A_CONFIG_SET = 15
+
+comptime A_ACT_FILES = 20
+comptime A_ACT_RUN = 21
+comptime A_ACT_SETTINGS = 22
+comptime A_OPEN_FOLDER = 23
+comptime A_REFRESH_TREE = 24
+
+comptime A_TAB = 30
+comptime A_TAB_CLOSE = 31
+comptime A_TREE = 32
+comptime A_PANEL_TAB = 33
+comptime A_PANEL_CLOSE = 34
+comptime A_DIAG = 35
+
+comptime A_START_OPEN = 40
+comptime A_START_NEW = 41
+comptime A_START_FOLDER = 42
+
+comptime A_NEW = 50
+comptime A_OPEN_FILE = 51
+comptime A_SAVE = 52
+comptime A_SAVE_AS = 53
+comptime A_CLOSE_TAB = 54
+comptime A_EXIT = 55
+comptime A_UNDO = 56
+comptime A_REDO = 57
+comptime A_CUT = 58
+comptime A_COPY = 59
+comptime A_PASTE = 60
+comptime A_SELECT_ALL = 61
+comptime A_TOGGLE_SIDEBAR = 62
+comptime A_TOGGLE_PANEL = 63
+comptime A_TOGGLE_THEME = 64
+comptime A_FONT_UP = 65
+comptime A_FONT_DOWN = 66
+comptime A_FONT_RESET = 67
+comptime A_ABOUT = 68
+comptime A_GITHUB = 69
+comptime A_SETTINGS = 70
+
+comptime A_DLG_CLOSE = 80
+comptime A_DLG_THEME_DARK = 81
+comptime A_DLG_THEME_LIGHT = 82
+comptime A_DLG_FONT_MINUS = 83
+comptime A_DLG_FONT_PLUS = 84
+comptime A_DLG_BROWSE_SDK = 85
+comptime A_DLG_AUTODETECT = 86
+comptime A_DLG_CONFIG_DEBUG = 87
+comptime A_DLG_CONFIG_RELEASE = 88
+comptime A_DLG_APPLY = 89
+comptime A_DLG_FIELD_SDK = 90
+comptime A_DLG_FIELD_FONT = 91
+comptime A_DLG_ABOUT_CLOSE = 92
+comptime A_DLG_FONT_RESET = 93
+
+comptime A_DRAG_SIDEBAR = 100
+comptime A_DRAG_PANEL = 101
+
+
+@fieldwise_init
+struct Tab(Movable, Copyable, ImplicitlyCopyable):
+    var path: String
+    var name: String
+    var text: String
+    var dirty: Bool
+    var line: Int
+    var col: Int
+    var pos: Int
+    var top_line: Int
+    var untitled: Bool
+
+
+@fieldwise_init
+struct Hit(Movable, Copyable, ImplicitlyCopyable):
+    var x: Int
+    var y: Int
+    var w: Int
+    var h: Int
+    var action: Int
+    var arg: Int
+
+
+@fieldwise_init
+struct PopupItem(Movable, Copyable, ImplicitlyCopyable):
+    var label: String
+    var shortcut: String
+    var action: Int
+    var arg: Int
+    var enabled: Bool
+    var kind: Int
+
+
+def menu_item(label: String, shortcut: String, action: Int) -> PopupItem:
+    return PopupItem(label, shortcut, action, 0, True, 0)
+
+
+def menu_sep() -> PopupItem:
+    return PopupItem("", "", A_NONE, 0, False, 1)
