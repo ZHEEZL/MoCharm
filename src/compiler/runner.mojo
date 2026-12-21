@@ -78,16 +78,31 @@ def quote(s: String) -> String:
 
 
 def run_file_command(sdk_cmd: String, file_path: String) -> String:
-    return "chcp 65001>nul & " + quote(sdk_cmd) + " run " + quote(file_path)
+    # JSON diagnostics: the parser reads file/line/column/message from them.
+    return (
+        "chcp 65001>nul & " + quote(sdk_cmd) + " run " + quote(file_path)
+        + " --diagnostic-format json"
+    )
 
 
 def build_command(sdk_cmd: String, file_path: String, out_exe: String, release: Bool) -> String:
-    var cmd = "chcp 65001>nul & " + quote(sdk_cmd) + " build " + quote(file_path) + " -o " + quote(out_exe)
+    var cmd = (
+        "chcp 65001>nul & " + quote(sdk_cmd) + " build " + quote(file_path)
+        + " -o " + quote(out_exe) + " --diagnostic-format json"
+    )
     if release:
         cmd += " -O3"
     else:
         cmd += " -O0 -g1"
     return cmd
+
+
+def check_command(sdk_cmd: String, file_path: String) -> String:
+    # Compile-only check used for live diagnostics (no executable written).
+    return (
+        "chcp 65001>nul & " + quote(sdk_cmd) + " build " + quote(file_path)
+        + " --emit llvm --diagnostic-format json -o " + quote(file_path + ".check.ll")
+    )
 
 
 def clone_command(url: String, target: String) -> String:

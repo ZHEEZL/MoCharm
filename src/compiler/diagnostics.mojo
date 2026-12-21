@@ -45,7 +45,74 @@ def _norm_path(raw: String, cwd: String) -> String:
     return cwd + "\\" + raw
 
 
+def _json_str(line: String, key: String) -> String:
+    # Value of "key":"..." in a JSON line, with \\" and \\\\ unescaped.
+    var pat = "\"" + key + "\":\""
+    var k = str_find(line, pat)
+    if k < 0:
+        return ""
+    var i = k + pat.byte_length()
+    var n = line.byte_length()
+    var out = String()
+    while i < n:
+        var c = Int(line.unsafe_ptr()[i])
+        if c == 92 and i + 1 < n:
+            var nx = Int(line.unsafe_ptr()[i + 1])
+            if nx == 34 or nx == 92 or nx == 47:
+                out += substr(line, i + 1, i + 2)
+            elif nx == 110:
+                out += "\n"
+            elif nx == 116:
+                out += "\t"
+            else:
+                out += substr(line, i, i + 2)
+            i += 2
+            continue
+        if c == 34:
+            break
+        out += substr(line, i, i + 1)
+        i += 1
+    return out
+
+
+def _json_int(line: String, key: String) -> Int:
+    # Value of "key":N in a JSON line (-1 when absent).
+    var pat = "\"" + key + "\":"
+    var k = str_find(line, pat)
+    if k < 0:
+        return -1
+    var i = k + pat.byte_length()
+    var n = line.byte_length()
+    var b = i
+    while i < n:
+        var c = Int(line.unsafe_ptr()[i])
+        if c < 48 or c > 57:
+            break
+        i += 1
+    if i == b:
+        return -1
+    return _parse_int(substr(line, b, i))
+
+
+def _parse_json_diag(line: String) -> Diag:
+    # One compiler JSON diagnostic line:
+    # {"diagnostic":{"file":..,"location":{"column":N,"line":N},..},"kind":..,"message":..}
+    var path = _json_str(line, "file")
+    var ln = _json_int(line, "line")
+    var col = _json_int(line, "column")
+    var kind = _json_str(line, "kind")
+    var msg = _json_str(line, "message")
+    var sev = SEV_ERROR
+    if kind == "warning":
+        sev = SEV_WARNING
+    elif kind == "note" or kind == "remark":
+        sev = SEV_NOTE
+    return Diag(path, ln, col, sev, msg)
+
+
 def parse_diagnostics(output: String, cwd: String) -> List[Diag]:
+    # Handles both the text format (file:line:col: error: msg) and the JSON
+    # format produced by --diagnostic-format json.
     var result = List[Diag]()
     var n = output.byte_length()
     var p = output.unsafe_ptr()
@@ -59,6 +126,17 @@ def parse_diagnostics(output: String, cwd: String) -> List[Diag]:
             end -= 1
         if end > i:
             var line = substr(output, i, end)
+            # JSON diagnostics may be wrapped in ANSI colour codes.
+            var jl = line
+            var jb = str_find(jl, "{\"")
+            if jb >= 0 and str_find(jl, "\"diagnostic\"") >= 0:
+                jl = substr(jl, jb, jl.byte_length())
+                var jd = _parse_json_diag(jl)
+                if jd.path.byte_length() > 0 and jd.line > 0:
+                    jd.path = _norm_path(jd.path, cwd)
+                    result.append(jd)
+                i = j + 1
+                continue
             var ie = _find_marker(line, ": error: ")
             var iw = _find_marker(line, ": warning: ")
             var inote = _find_marker(line, ": note: ")
