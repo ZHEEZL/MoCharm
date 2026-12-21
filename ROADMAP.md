@@ -12,13 +12,14 @@ Done:
 - Click a diagnostic to jump to the line
 - Settings dialog: theme, editor font, font size, SDK path, auto-detect, configuration
 - Session restore: project, open tabs, active tab
-- Find / replace bar (Ctrl+F / Ctrl+H): case toggle, Prev/Next, Replace, Replace All, F3
-- Dark native scrollbars on the editor
+- Find / replace bar (Ctrl+F / Ctrl+H): case toggle, regex toggle, Prev/Next, Replace, Replace All, F3
+- Go to Line dialog (Ctrl+G)
 - `build.ps1` one-command build
 
 Not yet in v0.1:
-- Regex search (Scintilla supports it; no toggle in the bar yet)
-- Go to line, minimap, split editor, tab drag-reorder, code folding UI
+- Dark scrollbars on the editor (the Scintilla build has no dark mode; SetWindowTheme
+  DarkMode_Explorer + SetPreferredAppMode did not change the painted scrollbar)
+- Minimap, split editor, tab drag-reorder, code folding UI
 - Recent projects list, project templates, Git clone on the start screen
 - Integrated terminal (ConPTY) — placeholder tab only
 

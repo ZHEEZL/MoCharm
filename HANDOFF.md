@@ -29,23 +29,33 @@ State as of 2026-12-21. Read this before touching anything.
 
 ## Known gaps / bugs to fix next
 
-1. **Find/replace is done** (commit 70f2d8f): Ctrl+F / Ctrl+H bar, case toggle, Prev/Next,
-   Replace, Replace All, Enter/Shift+Enter, F3, ESC. Uses `mc_sci_search`,
-   `mc_sci_replace_one`, `mc_sci_replace_all`. Regex search is not wired yet (Scintilla
-   supports it via `SCS_REGEXP` = 0x00200000 in the search flags).
-2. **No go-to-line, minimap, split editor, tab drag-reorder, folding UI.** `mc_sci_set_fold_levels`
+1. **Find/replace is done** (commit 70f2d8f, extended in e549794): Ctrl+F / Ctrl+H bar,
+   case toggle (`Aa`), regex toggle (`.*`), Prev/Next, Replace, Replace All,
+   Enter/Shift+Enter, F3, ESC. Search flags: `SCS_CASEINSENSITIVE` = 0x4 (so "Aa" on means
+   no flag), `SCS_REGEXP` = 0x200000. Uses `mc_sci_search`, `mc_sci_replace_one`,
+   `mc_sci_replace_all`.
+2. **Go to Line is done** (e549794): Ctrl+G, digits only, clamps to line count.
+   `POPUP_GOTO` is a popup surface; `focus_main()` must be called AFTER `popup_show()`
+   or typing lands in the popup window.
+3. **Editor scrollbars are light on the dark theme.** Verified by pixel sampling
+   (149,149,149 band): the Scintilla build in `third_party/scintilla` has no dark mode
+   (no DarkMode strings in the DLL), and `SetWindowTheme(g.sci, L"DarkMode_Explorer")`
+   plus `SetPreferredAppMode(1)` did not change the painted scrollbar. Do not claim it
+   is fixed. Options: a Scintilla build with dark mode, or hide the native scrollbars
+   and draw our own.
+4. **No minimap, split editor, tab drag-reorder, folding UI.** `mc_sci_set_fold_levels`
    exists in the host; the lexer does not compute fold levels yet.
-3. **Start screen is minimal** — no recent projects list, no templates, no Git clone, no SDK setup
+5. **Start screen is minimal** — no recent projects list, no templates, no Git clone, no SDK setup
    wizard. It only shows New File / Open File / Open Folder.
-4. **Terminal tab is a placeholder** — ConPTY not implemented.
-5. **Settings dialog** has no custom color scheme editor; theme is dark/light only.
-6. **Diagnostics path normalization** (`_norm_path`) prefixes cwd for relative paths; verify with
+6. **Terminal tab is a placeholder** — ConPTY not implemented.
+7. **Settings dialog** has no custom color scheme editor; theme is dark/light only.
+8. **Diagnostics path normalization** (`_norm_path`) prefixes cwd for relative paths; verify with
    paths that contain spaces.
-7. `src/ai`, `src/git`, `src/debugger`, `src/profiler`, `src/plugins`, `src/terminal`,
+9. `src/ai`, `src/git`, `src/debugger`, `src/profiler`, `src/plugins`, `src/terminal`,
    `src/language`, `src/graphics` (only canvas) are empty `__init__.mojo` placeholders.
-8. Compiler warnings in `src/editor/lexer.mojo` (unused `expect`, deprecated `p[j]`) — harmless,
+10. Compiler warnings in `src/editor/lexer.mojo` (unused `expect`, deprecated `p[j]`) — harmless,
    clean up when touching the lexer.
-9. `build\demo\hello.mojo` currently contains an intentional error (`not_defined`) left from the
+11. `build\demo\hello.mojo` currently contains an intentional error (`not_defined`) left from the
    diagnostics test. The demo project is in `build\demo`, which is git-ignored.
 
 ## Architecture map
