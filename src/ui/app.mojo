@@ -277,6 +277,7 @@ struct App(Movable):
     var tab_drag_active: Bool
     var tab_drag_tw: Int
     var tab_drag_ed_x: Int
+    var ext_check_ms: Int
 
     def __init__(out self, st: Settings, sdk: Sdk):
         self.settings = st.copy()
@@ -349,6 +350,7 @@ struct App(Movable):
         self.tab_drag_active = False
         self.tab_drag_tw = 190
         self.tab_drag_ed_x = 0
+        self.ext_check_ms = 0
 
     # ------------------------------------------------------------------ state
 
@@ -567,7 +569,7 @@ struct App(Movable):
         if not host.fs_exists(full):
             return -1
         var text = strip_bom(host.fs_read(full))
-        self.tabs.append(Tab(full, file_name(full), text, False, 1, 1, 0, 0, False, detect_eol(text)))
+        self.tabs.append(Tab(full, file_name(full), text, False, 1, 1, 0, 0, False, detect_eol(text), host.fs_mtime(full)))
         return len(self.tabs) - 1
 
     def open_path(mut self, path: String) -> None:
@@ -623,7 +625,7 @@ struct App(Movable):
                 break
             n += 1
         var name = "untitled-" + String(n) + ".mojo"
-        self.tabs.append(Tab("", name, "", False, 1, 1, 0, 0, True, 0))
+        self.tabs.append(Tab("", name, "", False, 1, 1, 0, 0, True, 0, 0))
         self.activate(len(self.tabs) - 1)
         self.status_msg = "New file " + name
         self.dirty = True
@@ -642,6 +644,7 @@ struct App(Movable):
         var text = scintilla.get_text()
         self.tabs[idx].eol = scintilla.get_eol_mode()
         if host.fs_write(self.tabs[idx].path, text):
+            self.tabs[idx].mtime = host.fs_mtime(self.tabs[idx].path)
             self.tabs[idx].text = text
             self.tabs[idx].dirty = False
             self.status_msg = "Saved " + self.tabs[idx].name
@@ -677,6 +680,7 @@ struct App(Movable):
         self.tabs[idx].dirty = False
         self.tabs[idx].untitled = False
         self.tabs[idx].eol = scintilla.get_eol_mode()
+        self.tabs[idx].mtime = host.fs_mtime(p)
         self.status_msg = "Saved " + self.tabs[idx].name
         if self.project.root.byte_length() > 0:
             self.project.refresh()
@@ -1525,6 +1529,37 @@ struct App(Movable):
         else:
             host.set_cursor(host.CURSOR_HAND)
 
+    def _check_external_changes(mut self) -> None:
+        # Poll every ~1.5 s: if a file on disk changed under us, reload it when
+        # the buffer is clean, or keep the buffer and flag it when it is dirty.
+        var now = host.time_ms()
+        if now - self.ext_check_ms < 1500:
+            return
+        self.ext_check_ms = now
+        if not self.has_tab():
+            return
+        var idx = self.active
+        var path = self.tabs[idx].path
+        if path.byte_length() == 0:
+            return
+        var mt = host.fs_mtime(path)
+        if mt == 0 or mt == self.tabs[idx].mtime:
+            return
+        self.tabs[idx].mtime = mt
+        if self.tabs[idx].dirty:
+            # Unsaved edits: never overwrite them. Tell the user instead.
+            self.status_msg = self.tabs[idx].name + " changed on disk (unsaved changes kept)"
+            self.dirty = True
+            return
+        var text = strip_bom(host.fs_read(path))
+        self.tabs[idx].text = text
+        self.tabs[idx].eol = detect_eol(text)
+        scintilla.set_text(text)
+        scintilla.set_eol_mode(self.tabs[idx].eol)
+        self.refresh_lex()
+        self.status_msg = self.tabs[idx].name + " reloaded from disk"
+        self.dirty = True
+
     def _tab_drag_begin(mut self, x: Int, idx: Int) -> None:
         self.tab_drag_idx = idx
         self.tab_drag_x = x
@@ -1955,6 +1990,7 @@ struct App(Movable):
                 self._poll_caret()
                 if self.tabs[self.active].line != pl or self.tabs[self.active].col != pc:
                     self.dirty = True
+            self._check_external_changes()
             if self.dirty:
                 self.dirty = False
                 self.draw()

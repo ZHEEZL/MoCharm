@@ -747,6 +747,15 @@ MC_API int mc_fs_is_dir(const char* p, int len) {
     return (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) ? 1 : 0;
 }
 
+// Returns the file's last-write FILETIME as a 64-bit value (0 on failure).
+// Used to detect external changes to an open file.
+MC_API long long mc_fs_mtime(const char* p, int len) {
+    std::wstring w = fs_w(p, len);
+    WIN32_FILE_ATTRIBUTE_DATA d{};
+    if (w.empty() || !GetFileAttributesExW(w.c_str(), GetFileExInfoStandard, &d)) return 0;
+    return ((long long)d.ftLastWriteTime.dwHighDateTime << 32) | (long long)d.ftLastWriteTime.dwLowDateTime;
+}
+
 MC_API long long mc_fs_size(const char* p, int len) {
     std::wstring w = fs_w(p, len);
     WIN32_FILE_ATTRIBUTE_DATA d{};

@@ -587,6 +587,10 @@ def fs_is_dir(path: String) -> Bool:
     return external_call["mc_fs_is_dir", Int32](path.unsafe_ptr(), Int32(path.byte_length())) != 0
 
 
+def fs_mtime(path: String) -> Int:
+    return Int(external_call["mc_fs_mtime", Int64](path.unsafe_ptr(), Int32(path.byte_length())))
+
+
 def fs_size(path: String) -> Int:
     return Int(external_call["mc_fs_size", Int64](path.unsafe_ptr(), Int32(path.byte_length())))
 

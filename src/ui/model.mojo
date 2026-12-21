@@ -123,6 +123,7 @@ struct Tab(Movable, Copyable, ImplicitlyCopyable):
     var top_line: Int
     var untitled: Bool
     var eol: Int  # 0 = CRLF, 2 = LF (Scintilla SC_EOL_* values)
+    var mtime: Int  # last-write FILETIME seen on disk, for external change detection
 
 
 @fieldwise_init
