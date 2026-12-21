@@ -1,0 +1,86 @@
+# HANDOFF — MoCharm
+
+State as of 2026-12-21. Read this before touching anything.
+
+## What works right now (verified)
+
+- `.\build.ps1` builds `build\bin\mocharm_host.dll` and `build\bin\MoCharm.exe` (~20 s total).
+  App compile alone is ~10–24 s with `-O2`.
+- `build\bin\MoCharm.exe` starts, restores the last session (`%APPDATA%\MoCharm\session.cfg`),
+  and opens a window titled `hello.mojo - demo - MoCharm` with the demo project.
+- Idle working set measured at ~57 MB.
+- Editor: Scintilla 5.7, Mojo lexer in `src/editor/lexer.mojo`, tabs, dirty markers, save/save-as.
+- Run/Build/Run EXE/Stop via `cmd.exe` child processes (`native/mc_sys.cpp`, job objects + pipes).
+- Diagnostics: `src/compiler/diagnostics.mojo` parses `file:line:col: error|warning|note: msg`;
+  clicking a row in PROBLEMS jumps to the line.
+- Build output: `mojo build <file> -o <project>\build\<stem>.exe` with `-O0 -g1` (Debug) or `-O3`
+  (Release); runtime DLLs are copied next to the exe from the SDK's `out\native`.
+- Settings dialog: theme, editor font, font size, SDK path, auto-detect, configuration.
+
+## Verified compiler facts (from `mojo build --help`)
+
+- `--emit <exe|llvm|asm|llvm-bitcode|object|shared-lib|air>` — LLVM IR and asm viewers can be
+  built on `--emit llvm` / `--emit asm` without new compiler work.
+- `-O0..-O3`, `-g0/-g1/-g2`, `-I <path>`, `-D KEY=VALUE`, `-j`, `--diagnostic-format text|json`,
+  `-Xlinker <arg>`, `--target-triple`, `--target-cpu`, `--target-features`, `--target-accelerator`.
+- `mojo format`, `mojo doc`, `mojo demangle`, `mojo precompile`, `mojo debug` exist as commands.
+- The launcher `mojo.cmd` needs `out\native` beside it; `detect_sdk` in `src/compiler/sdk.mojo`
+  resolves `mojo.cmd` from settings, `MOJO_HOME`, PATH, then the dev fallback path.
+
+## Known gaps / bugs to fix next
+
+1. **No find/replace UI.** Host functions `mc_sci_search`, `mc_sci_replace_one`,
+   `mc_sci_replace_all` exist in `native/mc_sys.cpp` and are bound in `src/platform/host.mojo`,
+   but nothing in `src/ui/app.mojo` calls them. Add a find bar (Ctrl+F / Ctrl+H) using them.
+2. **No go-to-line, minimap, split editor, tab drag-reorder, folding UI.** `mc_sci_set_fold_levels`
+   exists in the host; the lexer does not compute fold levels yet.
+3. **Start screen is minimal** — no recent projects list, no templates, no Git clone, no SDK setup
+   wizard. It only shows New File / Open File / Open Folder.
+4. **Terminal tab is a placeholder** — ConPTY not implemented.
+5. **Settings dialog** has no custom color scheme editor; theme is dark/light only.
+6. **Diagnostics path normalization** (`_norm_path`) prefixes cwd for relative paths; verify with
+   paths that contain spaces.
+7. `src/ai`, `src/git`, `src/debugger`, `src/profiler`, `src/plugins`, `src/terminal`,
+   `src/language`, `src/graphics` (only canvas) are empty `__init__.mojo` placeholders.
+8. Compiler warnings in `src/editor/lexer.mojo` (unused `expect`, deprecated `p[j]`) — harmless,
+   clean up when touching the lexer.
+9. `build\demo\hello.mojo` currently contains an intentional error (`not_defined`) left from the
+   diagnostics test. The demo project is in `build\demo`, which is git-ignored.
+
+## Architecture map
+
+- `src/main.mojo` → `run_app()` in `src/ui/app.mojo`.
+- `App` struct holds all state; `draw()` rebuilds `hits` (click regions) each frame and emits a
+  display list to surface 0. Popups/menus/settings use surface 1 (`draw_popup`).
+- `src/platform/host.mojo` is the only FFI boundary: every `mc_*` function is a direct C call
+  through `mocharm_host.lib` (`-Xlinker build\bin\mocharm_host.lib`).
+- `native/mc_gfx.cpp`: window, message pump, D2D/DWrite display list, popup surface, Scintilla
+  child window hosting, event queue.
+- `native/mc_sys.cpp`: Scintilla messages, child processes, dialogs, clipboard, filesystem,
+  settings dir (`%APPDATA%\MoCharm`).
+- `src/ui/model.mojo`: layout constants and all action ids (`A_*`). New UI actions go here first.
+
+## How to add a UI action
+
+1. Add `A_*` id in `src/ui/model.mojo`.
+2. Handle it in `App._dispatch` (`src/ui/app.mojo`).
+3. Emit a `Hit(x, y, w, h, A_*, arg)` in `draw()` (or `_pbtn`/`_field` for popups).
+4. Add a menu entry in `_menu_items` and/or a shortcut in `_on_key`.
+
+## Build / test commands
+
+```powershell
+.\build.ps1                     # full build
+.\build.ps1 -HostOnly           # C++ host only
+.\build\bin\MoCharm.exe         # run
+powershell -File scripts\screenshot.ps1 -ProcessId <pid> -Out build\shot.png
+```
+
+UI dump for automated checks: set `MOCHARM_UI_DUMP=build\ui_dump.txt` before launching; the app
+writes window size, editor rect, hit regions and popup geometry every frame.
+
+## Rules
+
+- Do not edit `D:\projects\mojo` (the compiler repo) from this project.
+- Keep the C++ host minimal; new logic goes in Mojo.
+- Do not claim test results that were not actually run.
