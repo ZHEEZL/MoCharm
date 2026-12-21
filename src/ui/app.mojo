@@ -118,6 +118,12 @@ from src.ui.model import (
     A_SEARCH_CLEAR,
     A_TERM_START,
     A_TERM_FIELD,
+    A_COMPLETE_OPEN,
+    A_COMPLETE_PICK,
+    A_GOTO_DEF,
+    A_HOVER_DOC,
+    POPUP_COMPLETE,
+    POPUP_HOVER,
     Tab,
     Hit,
     PopupItem,
@@ -171,6 +177,7 @@ from src.settings.settings import (
 )
 from src.workspace.project import Project, TreeRow
 from src.workspace.search import Match, search_project
+from src.language.index import Symbol, index_project, index_file, find_symbol, completions, word_at
 from src.compiler.sdk import Sdk, detect_sdk
 from src.compiler.runner import (
     Job,
@@ -318,6 +325,13 @@ struct App(Movable):
     var tab_drag_ed_x: Int
     var ext_check_ms: Int
     var recovery_ms: Int
+    var symbols: List[Symbol]
+    var index_root: String
+    var complete_items: List[Symbol]
+    var complete_prefix: String
+    var complete_start: Int
+    var hover_sym: Symbol
+    var hover_on: Bool
     var autoclose_busy: Bool
     var split_on: Bool
     var split_x: Int
@@ -431,6 +445,13 @@ struct App(Movable):
         self.tab_drag_ed_x = 0
         self.ext_check_ms = 0
         self.recovery_ms = 0
+        self.symbols = List[Symbol]()
+        self.index_root = ""
+        self.complete_items = List[Symbol]()
+        self.complete_prefix = ""
+        self.complete_start = 0
+        self.hover_sym = Symbol("", 0, "", 0, "", "")
+        self.hover_on = False
         self.autoclose_busy = False
         self.split_on = False
         self.split_x = -1
@@ -734,6 +755,146 @@ struct App(Movable):
         # A project is open now: switch from the welcome window to the IDE.
         if self.welcome_on:
             self._hide_welcome()
+        self._reindex()
+
+    # ---------------------------------------------------- code intelligence
+
+    def _reindex(mut self) -> None:
+        # Build the symbol index for the open project (or the active file's folder).
+        var root = self.project.root
+        if root.byte_length() == 0 and self.has_tab():
+            root = dir_name(self.tabs[self.active].path)
+        if root.byte_length() == 0:
+            self.symbols = List[Symbol]()
+            self.index_root = ""
+            return
+        self.symbols = index_project(root)
+        self.index_root = root
+
+    def _complete_open(mut self) -> None:
+        # Ctrl+Space: complete the identifier prefix before the caret.
+        if not self.has_tab():
+            return
+        if len(self.symbols) == 0:
+            self._reindex()
+        var text = scintilla.get_text()
+        var pos = scintilla.get_pos()
+        var prefix = word_at(text, pos)
+        var items = completions(self.symbols, prefix, 12)
+        if len(items) == 0:
+            self.status_msg = "No completions for \"" + prefix + "\""
+            self.dirty = True
+            return
+        var nitems = len(items)
+        self.complete_items = items^
+        self.complete_prefix = prefix
+        self.complete_start = pos - prefix.byte_length()
+        self.popup_hot = 0
+        self.popup_kind = POPUP_COMPLETE
+        self.popup_w = 380
+        self.popup_h = min(320, 12 + nitems * 24)
+        # Place the popup under the caret line, clamped to the window.
+        var px = self.sci_x + 60
+        var py = self.sci_y + 40
+        if px + self.popup_w > self.w - 10:
+            px = self.w - self.popup_w - 10
+        if py + self.popup_h > self.h - 10:
+            py = self.h - self.popup_h - 10
+        if px < 0:
+            px = 0
+        if py < 0:
+            py = 0
+        self.popup_x = px
+        self.popup_y = py
+        host.popup_show(px, py, self.popup_w, self.popup_h)
+        host.focus_main()
+        self.draw_popup()
+        self.dirty = True
+
+    def _complete_move(mut self, delta: Int) -> None:
+        var n = len(self.complete_items)
+        if n == 0:
+            return
+        var i = self.popup_hot + delta
+        if i < 0:
+            i = n - 1
+        if i >= n:
+            i = 0
+        self.popup_hot = i
+        self.draw_popup()
+
+    def _complete_pick(mut self, idx: Int) -> None:
+        if idx < 0 or idx >= len(self.complete_items):
+            self.close_popup()
+            return
+        var nm = self.complete_items[idx].name
+        var pos = scintilla.get_pos()
+        # Replace the typed prefix with the full name (replace_sel deletes the
+        # selection first; insert_at_caret would only insert at the caret).
+        scintilla.set_sel(self.complete_start, pos)
+        scintilla.replace_sel(nm)
+        self.close_popup()
+        self.status_msg = "Completed: " + nm
+        self.dirty = True
+
+    def _goto_definition(mut self) -> None:
+        if not self.has_tab():
+            return
+        var text = scintilla.get_text()
+        var word = word_at(text, scintilla.get_pos())
+        if word.byte_length() == 0:
+            self.status_msg = "No symbol under the caret"
+            self.dirty = True
+            return
+        if len(self.symbols) == 0:
+            self._reindex()
+        var idx = find_symbol(self.symbols, word)
+        if idx < 0:
+            self.status_msg = "Definition not found: " + word
+            self.dirty = True
+            return
+        var s = self.symbols[idx].copy()
+        self.open_path(s.path)
+        host.sci_goto(max(0, s.line - 1), 0)
+        host.sci_focus()
+        self.status_msg = "Definition: " + s.name + " -> " + file_name(s.path) + ":" + String(s.line)
+        self.dirty = True
+
+    def _hover_doc(mut self) -> None:
+        # Show the signature and docstring of the symbol under the caret.
+        if not self.has_tab():
+            return
+        var text = scintilla.get_text()
+        var word = word_at(text, scintilla.get_pos())
+        if word.byte_length() == 0:
+            return
+        if len(self.symbols) == 0:
+            self._reindex()
+        var idx = find_symbol(self.symbols, word)
+        if idx < 0:
+            self.status_msg = "No documentation for \"" + word + "\""
+            self.dirty = True
+            return
+        self.hover_sym = self.symbols[idx].copy()
+        self.hover_on = True
+        self.popup_kind = POPUP_HOVER
+        self.popup_w = 460
+        self.popup_h = 96 if self.hover_sym.doc.byte_length() > 0 else 64
+        var px = self.sci_x + 80
+        var py = self.sci_y + 80
+        if px + self.popup_w > self.w - 10:
+            px = self.w - self.popup_w - 10
+        if py + self.popup_h > self.h - 10:
+            py = self.h - self.popup_h - 10
+        if px < 0:
+            px = 0
+        if py < 0:
+            py = 0
+        self.popup_x = px
+        self.popup_y = py
+        host.popup_show(px, py, self.popup_w, self.popup_h)
+        self.draw_popup()
+        self.dirty = True
 
     # ------------------------------------------------------------ start screen
 
@@ -1870,6 +2031,14 @@ struct App(Movable):
             self.term_focus = True
             host.focus_main()
             self.dirty = True
+        elif action == A_COMPLETE_OPEN:
+            self._complete_open()
+        elif action == A_COMPLETE_PICK:
+            self._complete_pick(arg)
+        elif action == A_GOTO_DEF:
+            self._goto_definition()
+        elif action == A_HOVER_DOC:
+            self._hover_doc()
         elif action == A_SEARCH_HIT:
             if arg >= 0 and arg < len(self.search_matches):
                 var m = self.search_matches[arg].copy()
@@ -2154,6 +2323,17 @@ struct App(Movable):
             if idx != self.popup_hot:
                 self.popup_hot = idx
                 self.draw_popup()
+        elif self.popup_kind == POPUP_COMPLETE:
+            # Hover over a completion row selects it; leaving the list keeps
+            # the current selection (never reset popup_hot to -1 here).
+            var idx = find_hit(self.popup_hits, x, y)
+            if idx >= 0:
+                var h = self.popup_hits[idx].copy()
+                if h.action == A_COMPLETE_PICK and h.arg != self.popup_hot:
+                    self.popup_hot = h.arg
+                    self.draw_popup()
+        elif self.popup_kind == POPUP_HOVER:
+            return
         elif self.popup_kind >= POPUP_SETTINGS:
             var idx = find_hit(self.popup_hits, x, y)
             if idx != self.popup_hot:
@@ -2177,7 +2357,7 @@ struct App(Movable):
                 self._dispatch(act, arg)
             return
         if x < 0 or y < 0 or x >= self.popup_w or y >= self.popup_h:
-            if self.popup_kind == POPUP_ABOUT or self.popup_kind == POPUP_GOTO:
+            if self.popup_kind == POPUP_ABOUT or self.popup_kind == POPUP_GOTO or self.popup_kind == POPUP_HOVER:
                 self.close_popup()
             return
         var idx = find_hit(self.popup_hits, x, y)
@@ -2322,6 +2502,21 @@ struct App(Movable):
         return False
 
     def _on_key(mut self, vk: Int, mods: Int) -> None:
+        if self.popup_kind == POPUP_COMPLETE:
+            # Completion list: Up/Down move, Enter/Tab accept, Esc dismiss.
+            if vk == host.VK_ESCAPE:
+                self.close_popup()
+            elif vk == host.VK_UP:
+                self._complete_move(-1)
+            elif vk == host.VK_DOWN:
+                self._complete_move(1)
+            elif vk == host.VK_RETURN or vk == host.VK_TAB:
+                self._complete_pick(self.popup_hot)
+            return
+        if self.popup_kind == POPUP_HOVER:
+            if vk == host.VK_ESCAPE or vk == host.VK_RETURN:
+                self.close_popup()
+            return
         if self.popup_kind >= POPUP_SETTINGS:
             self._dialog_key(vk, mods)
             return
@@ -2395,6 +2590,13 @@ struct App(Movable):
             self._dispatch(A_STOP, 0)
         elif vk == host.VK_F1:
             self._dispatch(A_ABOUT, 0)
+        elif vk == 123:
+            # F12: go to definition of the symbol under the caret.
+            self._dispatch(A_GOTO_DEF, 0)
+        elif ctrl and vk == host.VK_SPACE:
+            self._dispatch(A_COMPLETE_OPEN, 0)
+        elif ctrl and vk == 75:
+            self._dispatch(A_HOVER_DOC, 0)
         elif ctrl and vk == 83:
             self._dispatch(A_SAVE_AS if shift else A_SAVE, 0)
         elif ctrl and vk == 78:
@@ -3488,6 +3690,10 @@ struct App(Movable):
             self._draw_goto(c, pw, ph)
         elif self.popup_kind == POPUP_CLONE:
             self._draw_clone(c, pw, ph)
+        elif self.popup_kind == POPUP_COMPLETE:
+            self._draw_complete(c, pw, ph)
+        elif self.popup_kind == POPUP_HOVER:
+            self._draw_hover(c, pw, ph)
         host.frame_end(1)
         if self.dump_path.byte_length() > 0:
             self._write_ui_dump()
@@ -3887,6 +4093,48 @@ struct App(Movable):
             sdk_txt = "Mojo SDK: " + self.sdk.mojo_cmd + " (runtime DLLs missing)"
             sdk_col = th.warning
         c.text(sdk_txt, x + 20, y + h - 28, w - 40, 20, 11.0, 400, sdk_col, CENTER | VCENTER | ELLIPSIS)
+
+    def _draw_complete(mut self, c: Canvas, pw: Int, ph: Int) -> None:
+        var th = self.theme.copy()
+        c.rect(0, 0, pw, ph, th.panel_alt, 8)
+        c.outline(0, 0, pw, ph, th.border, 8)
+        var yy = 6
+        var n = len(self.complete_items)
+        if n == 0:
+            c.text("No completions", 12, yy, pw - 24, 24, 12.0, 400, th.text_dim, LEFT | VCENTER)
+            return
+        var rows = min(n, max(1, (ph - 12) // 24))
+        for k in range(rows):
+            var s = self.complete_items[k].copy()
+            var hov = self.popup_hot == k
+            if hov:
+                c.rect(4, yy, pw - 8, 24, th.active, 4)
+            var kind_s = "fn"
+            var kind_c = th.syn_func
+            if s.kind == 1:
+                kind_s = "st"
+                kind_c = th.syn_type
+            elif s.kind == 2:
+                kind_s = "var"
+                kind_c = th.syn_self
+            elif s.kind == 3:
+                kind_s = "al"
+                kind_c = th.syn_decorator
+            c.text(kind_s, 10, yy, 26, 24, 10.0, 700, kind_c, LEFT | VCENTER)
+            c.text(s.name, 40, yy, 150, 24, 12.5, 500, th.text, LEFT | VCENTER | ELLIPSIS)
+            c.text(s.signature, 196, yy, pw - 204, 24, 11.0, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS, FONT_MONO)
+            self.popup_hits.append(Hit(4, yy, pw - 8, 24, A_COMPLETE_PICK, k))
+            yy += 24
+
+    def _draw_hover(mut self, c: Canvas, pw: Int, ph: Int) -> None:
+        var th = self.theme.copy()
+        c.rect(0, 0, pw, ph, th.panel_alt, 8)
+        c.outline(0, 0, pw, ph, th.border, 8)
+        c.text(self.hover_sym.signature, 12, 8, pw - 24, 22, 12.0, 600, th.text, LEFT | VCENTER | ELLIPSIS, FONT_MONO)
+        var where = file_name(self.hover_sym.path) + ":" + String(self.hover_sym.line)
+        c.text(where, 12, 30, pw - 24, 16, 10.5, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
+        if self.hover_sym.doc.byte_length() > 0:
+            c.text(self.hover_sym.doc, 12, 50, pw - 24, 34, 12.0, 400, th.text_soft, LEFT | VCENTER | ELLIPSIS)
 
     def _draw_clone(mut self, c: Canvas, pw: Int, ph: Int) -> None:
         var th = self.theme.copy()

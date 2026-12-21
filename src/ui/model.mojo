@@ -123,6 +123,8 @@ comptime A_CLONE_FIELD = 132
 comptime A_CLONE_APPLY = 133
 comptime A_CLONE_CLOSE = 134
 comptime POPUP_CLONE = 6
+comptime POPUP_COMPLETE = 7
+comptime POPUP_HOVER = 8
 comptime A_SEARCH_FIELD = 135
 comptime A_SEARCH_RUN = 136
 comptime A_SEARCH_CASE = 137
@@ -130,6 +132,10 @@ comptime A_SEARCH_HIT = 138
 comptime A_SEARCH_CLEAR = 139
 comptime A_TERM_START = 140
 comptime A_TERM_FIELD = 141
+comptime A_COMPLETE_OPEN = 142
+comptime A_COMPLETE_PICK = 143
+comptime A_GOTO_DEF = 144
+comptime A_HOVER_DOC = 145
 
 
 @fieldwise_init
