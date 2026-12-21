@@ -80,6 +80,16 @@ from src.ui.model import (
     A_DLG_FONT_RESET,
     A_DRAG_SIDEBAR,
     A_DRAG_PANEL,
+    A_FIND_OPEN,
+    A_FIND_REPLACE,
+    A_FIND_NEXT,
+    A_FIND_PREV,
+    A_FIND_CLOSE,
+    A_FIND_FIELD,
+    A_REPL_FIELD,
+    A_FIND_CASE,
+    A_REPLACE_ONE,
+    A_REPLACE_ALL,
     Tab,
     Hit,
     PopupItem,
@@ -225,6 +235,13 @@ struct App(Movable):
     var status_msg: String
     var dpi: Int
     var animating: Bool
+    var find_open: Bool
+    var find_replace: Bool
+    var find_text: String
+    var repl_text: String
+    var find_focus: Int
+    var find_case: Bool
+    var find_msg: String
 
     def __init__(out self, st: Settings, sdk: Sdk):
         self.settings = st.copy()
@@ -282,6 +299,13 @@ struct App(Movable):
         self.status_msg = ""
         self.dpi = 0
         self.animating = False
+        self.find_open = False
+        self.find_replace = False
+        self.find_text = ""
+        self.repl_text = ""
+        self.find_focus = 0
+        self.find_case = False
+        self.find_msg = ""
 
     # ------------------------------------------------------------------ state
 
@@ -354,6 +378,90 @@ struct App(Movable):
             self.dirty = True
             if self.popup_kind == POPUP_SETTINGS:
                 self.draw_popup()
+
+    # ------------------------------------------------------------ find/replace
+
+    def _find_flags(self) -> Int:
+        if self.find_case:
+            return 4
+        return 0
+
+    def _find_open_bar(mut self, replace: Bool) -> None:
+        if not self.has_tab():
+            self.status_msg = "Open a file first"
+            self.dirty = True
+            return
+        self.find_open = True
+        self.find_replace = replace
+        self.find_focus = 1
+        self.find_msg = ""
+        host.focus_main()
+        self.dirty = True
+
+    def _find_close_bar(mut self) -> None:
+        self.find_open = False
+        self.find_focus = 0
+        self.find_msg = ""
+        if self.sci_visible:
+            host.sci_focus()
+        self.dirty = True
+
+    def _find_next(mut self, forward: Bool) -> None:
+        if not self.has_tab() or self.find_text.byte_length() == 0:
+            return
+        var total = Int(host.sci_send(2006, 0, 0))  # SCI_GETLENGTH
+        var caret = List[Int32](length=4, fill=0)
+        host.sci_get_caret(caret)
+        var pos = Int(caret[2])
+        var pair = List[Int32](length=2, fill=0)
+        var flags = self._find_flags()
+        var needle = self.find_text.copy()
+        var found = False
+        if forward:
+            found = host.sci_search(needle, flags, pos, total, pair)
+            if not found and pos > 0:
+                found = host.sci_search(needle, flags, 0, pos, pair)
+        else:
+            if pos > 0:
+                found = host.sci_search(needle, flags, 0, pos, pair)
+            if not found:
+                found = host.sci_search(needle, flags, 0, total, pair)
+        if found:
+            host.sci_send(2160, Int(pair[0]), Int(pair[1]))  # SCI_SETSEL
+            host.sci_send(2167, 0, 0)  # SCI_SCROLLCARET
+            self.find_msg = ""
+        else:
+            self.find_msg = "No matches"
+        self.dirty = True
+
+    def _replace_one(mut self) -> None:
+        if not self.has_tab() or self.find_text.byte_length() == 0:
+            return
+        var pair = List[Int32](length=2, fill=0)
+        var total = Int(host.sci_send(2006, 0, 0))
+        var caret = List[Int32](length=4, fill=0)
+        host.sci_get_caret(caret)
+        var pos = Int(caret[2])
+        var flags = self._find_flags()
+        var hit = host.sci_replace_one(self.find_text, self.repl_text, flags, pos, total, pair)
+        if not hit and pos > 0:
+            hit = host.sci_replace_one(self.find_text, self.repl_text, flags, 0, pos, pair)
+        if hit:
+            host.sci_send(2160, Int(pair[1]), Int(pair[1]))
+            self.find_msg = ""
+            self.refresh_lex()
+        else:
+            self.find_msg = "No matches"
+        self.dirty = True
+
+    def _replace_all(mut self) -> None:
+        if not self.has_tab() or self.find_text.byte_length() == 0:
+            return
+        var cnt = List[Int32](length=1, fill=0)
+        _ = host.sci_replace_all(self.find_text, self.repl_text, self._find_flags(), cnt)
+        self.find_msg = "Replaced " + String(Int(cnt[0]))
+        self.refresh_lex()
+        self.dirty = True
 
     def _abs_path(self, path: String) -> String:
         var n = path.byte_length()
@@ -846,6 +954,10 @@ struct App(Movable):
             items.append(PopupItem("Copy", "Ctrl+C", A_COPY, 0, ed, 0))
             items.append(PopupItem("Paste", "Ctrl+V", A_PASTE, 0, ed, 0))
             items.append(PopupItem("Select All", "Ctrl+A", A_SELECT_ALL, 0, ed, 0))
+            items.append(menu_sep())
+            items.append(PopupItem("Find...", "Ctrl+F", A_FIND_OPEN, 0, ed, 0))
+            items.append(PopupItem("Replace...", "Ctrl+H", A_FIND_REPLACE, 0, ed, 0))
+            items.append(PopupItem("Find Next", "F3", A_FIND_NEXT, 0, ed, 0))
         elif which == 2:
             items.append(menu_item("Hide Sidebar" if self.sidebar_open else "Show Sidebar", "", A_TOGGLE_SIDEBAR))
             items.append(menu_item("Hide Panel" if self.panel_open else "Show Panel", "Ctrl+J", A_TOGGLE_PANEL))
@@ -1182,6 +1294,29 @@ struct App(Movable):
             self.draw_popup()
         elif action == A_DLG_ABOUT_CLOSE:
             self.close_popup()
+        elif action == A_FIND_OPEN:
+            self._find_open_bar(False)
+        elif action == A_FIND_REPLACE:
+            self._find_open_bar(True)
+        elif action == A_FIND_NEXT:
+            self._find_next(True)
+        elif action == A_FIND_PREV:
+            self._find_next(False)
+        elif action == A_FIND_CLOSE:
+            self._find_close_bar()
+        elif action == A_FIND_FIELD:
+            self.find_focus = 1
+            self.dirty = True
+        elif action == A_REPL_FIELD:
+            self.find_focus = 2
+            self.dirty = True
+        elif action == A_FIND_CASE:
+            self.find_case = not self.find_case
+            self.dirty = True
+        elif action == A_REPLACE_ONE:
+            self._replace_one()
+        elif action == A_REPLACE_ALL:
+            self._replace_all()
 
     def _request_quit(mut self) -> None:
         if self.popup_kind > 0:
@@ -1254,8 +1389,14 @@ struct App(Movable):
             return
         var idx = find_hit(self.hits, x, y)
         if idx < 0:
+            if self.find_focus != 0:
+                self.find_focus = 0
+                self.dirty = True
             return
         var h = self.hits[idx].copy()
+        if self.find_focus != 0 and h.action != A_FIND_FIELD and h.action != A_REPL_FIELD and h.action != A_FIND_CASE and h.action != A_FIND_NEXT and h.action != A_FIND_PREV and h.action != A_FIND_CLOSE and h.action != A_REPLACE_ONE and h.action != A_REPLACE_ALL:
+            self.find_focus = 0
+            self.dirty = True
         if h.action == A_DRAG_SIDEBAR:
             self.drag = 1
             self.drag_x = x
@@ -1349,11 +1490,68 @@ struct App(Movable):
                     self.edit_font = utf8_append(self.edit_font, cp)
                 self.dirty = True
                 self.draw_popup()
+        elif self.popup_kind == 0 and self.find_open and self.find_focus != 0:
+            if cp >= 32 and cp != 127:
+                if self.find_focus == 1:
+                    self.find_text = utf8_append(self.find_text, cp)
+                else:
+                    self.repl_text = utf8_append(self.repl_text, cp)
+                self.find_msg = ""
+                self.dirty = True
+
+    def _find_key(mut self, vk: Int, mods: Int) -> Bool:
+        # Returns True when the key was consumed by the find bar.
+        if not self.find_open or self.popup_kind != 0:
+            return False
+        if vk == host.VK_ESCAPE:
+            self._find_close_bar()
+            return True
+        if vk == host.VK_RETURN:
+            if self.find_focus == 1:
+                self._find_next((mods & host.MOD_SHIFT) == 0)
+            elif self.find_focus == 2:
+                self._replace_one()
+            return True
+        if vk == host.VK_BACK:
+            if self.find_focus == 1:
+                self.find_text = utf8_pop(self.find_text)
+            elif self.find_focus == 2:
+                self.repl_text = utf8_pop(self.repl_text)
+            self.find_msg = ""
+            self.dirty = True
+            return True
+        if vk == host.VK_TAB:
+            if self.find_replace:
+                self.find_focus = 1 if self.find_focus == 2 else self.find_focus + 1
+                if self.find_focus > 2:
+                    self.find_focus = 1
+            else:
+                self.find_focus = 1
+            self.dirty = True
+            return True
+        if vk == host.VK_F3:
+            self._find_next((mods & host.MOD_SHIFT) == 0)
+            return True
+        return False
 
     def _on_key(mut self, vk: Int, mods: Int) -> None:
         if self.popup_kind >= POPUP_SETTINGS:
             self._dialog_key(vk, mods)
             return
+        if self.popup_kind == 0 and self.find_open:
+            if self.find_focus != 0:
+                if self._find_key(vk, mods):
+                    return
+                # typing goes to the find field; swallow editor shortcuts while it is focused
+                if (mods & host.MOD_CTRL) == 0:
+                    return
+            elif vk == host.VK_ESCAPE:
+                # focus moved to a button or the editor: ESC still closes the bar
+                self._find_close_bar()
+                return
+            elif vk == host.VK_F3:
+                self._find_next((mods & host.MOD_SHIFT) == 0)
+                return
         if self.popup_kind == POPUP_MENU or self.popup_kind == POPUP_CONFIG:
             if vk == host.VK_ESCAPE:
                 self.close_popup()
@@ -1389,6 +1587,12 @@ struct App(Movable):
             self._dispatch(A_CLOSE_TAB, 0)
         elif ctrl and vk == 66:
             self._dispatch(A_BUILD, 0)
+        elif ctrl and vk == 70:
+            self._dispatch(A_FIND_OPEN, 0)
+        elif ctrl and vk == 72:
+            self._dispatch(A_FIND_REPLACE, 0)
+        elif vk == 114:
+            self._dispatch(A_FIND_NEXT, 0)
         elif ctrl and vk == 74:
             self._dispatch(A_TOGGLE_PANEL, 0)
         elif ctrl and vk == 81:
@@ -1486,6 +1690,8 @@ struct App(Movable):
                 self.reconfigure_editor()
             self.dirty = True
         elif t == host.EV_FOCUS_IN or t == host.EV_FOCUS_OUT:
+            if t == host.EV_FOCUS_OUT and self.find_focus != 0:
+                self.find_focus = 0
             self.dirty = True
         elif t == host.EV_DEACTIVATE:
             if self.popup_kind == POPUP_MENU or self.popup_kind == POPUP_CONFIG:
@@ -1668,6 +1874,76 @@ struct App(Movable):
                     )
         _ = host.fs_write(self.dump_path, out)
 
+    def _find_field(
+        mut self,
+        c: Canvas,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        action: Int,
+        text: String,
+        focused: Bool,
+        placeholder: String,
+    ) -> None:
+        var th = self.theme.copy()
+        c.rect(x, y, w, h, th.editor_bg, 5)
+        c.outline(x, y, w, h, th.accent if focused else th.border, 5)
+        if text.byte_length() == 0:
+            c.text(placeholder, x + 8, y, w - 16, h, 12.0, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
+        else:
+            c.text(text, x + 8, y, w - 16, h, 12.0, 400, th.text, LEFT | VCENTER | ELLIPSIS)
+        if focused:
+            var tw = c.text_w(text, 12.0, 400)
+            var cx = x + 8 + tw + 1
+            if cx > x + w - 10:
+                cx = x + w - 10
+            if (self.frame_no // 30) % 2 == 0:
+                c.rect(cx, y + 5, 2, h - 10, th.accent, 1)
+        self.hits.append(Hit(x, y, w, h, action, 0))
+
+    def _draw_find_bar(mut self, c: Canvas, x: Int, y: Int, w: Int, h: Int) -> None:
+        var th = self.theme.copy()
+        c.rect(x, y, w, h, th.panel_alt)
+        c.line(x, y + h - 1, x + w, y + h - 1, th.border_soft)
+        var row_h = 26
+        var fy = y + 4
+        var fx = x + 10
+        var fw = min(280, max(120, w - 330))
+        self._find_field(c, fx, fy, fw, row_h, A_FIND_FIELD, self.find_text.copy(), self.find_focus == 1, "Find")
+        fx += fw + 6
+        # case toggle
+        var case_w = 34
+        var case_on = self.find_case
+        var case_hov = self.hot >= 0 and self.mx >= fx and self.mx < fx + case_w and self.my >= fy and self.my < fy + row_h
+        c.rect(fx, fy, case_w, row_h, th.accent_tint if case_on else (th.hover if case_hov else th.surface), 5)
+        c.outline(fx, fy, case_w, row_h, th.accent if case_on else th.border, 5)
+        c.text("Aa", fx, fy, case_w, row_h, 11.5, 600, th.accent if case_on else th.text_soft, CENTER | VCENTER)
+        self.hits.append(Hit(fx, fy, case_w, row_h, A_FIND_CASE, 0))
+        fx += case_w + 6
+        self._btn(c, fx, fy, 62, row_h, A_FIND_PREV, 0, "Prev", 0, 0, True)
+        fx += 62 + 4
+        self._btn(c, fx, fy, 62, row_h, A_FIND_NEXT, 0, "Next", 0, 0, True)
+        fx += 62 + 8
+        if self.find_msg.byte_length() > 0:
+            var mw = max(40, x + w - 40 - fx)
+            c.text(self.find_msg, fx, fy, mw, row_h, 11.5, 500, th.warning, LEFT | VCENTER | ELLIPSIS)
+        # close X
+        var cbx = x + w - 32
+        var c_hov = self.hot >= 0 and self.mx >= cbx and self.mx < cbx + 24 and self.my >= fy and self.my < fy + row_h
+        if c_hov:
+            c.rect(cbx, fy, 24, row_h, th.hover, 5)
+        icons.draw_icon(c, icons.ICON_CLOSE, cbx + 12, fy + row_h // 2, 11, th.text if c_hov else th.text_soft)
+        self.hits.append(Hit(cbx, fy, 24, row_h, A_FIND_CLOSE, 0))
+        if self.find_replace:
+            var ry = fy + row_h + 4
+            var rx = x + 10
+            self._find_field(c, rx, ry, fw, row_h, A_REPL_FIELD, self.repl_text.copy(), self.find_focus == 2, "Replace")
+            rx += fw + 6
+            self._btn(c, rx, ry, 74, row_h, A_REPLACE_ONE, 0, "Replace", 0, 0, True)
+            rx += 74 + 4
+            self._btn(c, rx, ry, 74, row_h, A_REPLACE_ALL, 0, "All", 0, 0, True)
+
     def draw(mut self) -> None:
         var buf = List[Int32](length=2, fill=0)
         host.client_size(buf)
@@ -1704,7 +1980,10 @@ struct App(Movable):
         var panel_y = body_bottom - ph
         var ed_bottom = panel_y if self.panel_open else body_bottom
         var tabbar_y = body_top
-        var ed_sci_y = tabbar_y + TABBAR_H
+        var find_h = 0
+        if self.find_open and self.has_tab():
+            find_h = 62 if self.find_replace else 34
+        var ed_sci_y = tabbar_y + TABBAR_H + find_h
         var ed_sci_h = ed_bottom - ed_sci_y
 
         # --- menu bar
@@ -1991,6 +2270,9 @@ struct App(Movable):
                 self.hits.append(Hit(tx, tabbar_y, max(1, tw - 28), TABBAR_H, A_TAB, i))
                 self.hits.append(Hit(tx + tw - 28, tabbar_y + 6, 26, TABBAR_H - 12, A_TAB_CLOSE, i))
             c.unclip()
+            # find / replace bar
+            if find_h > 0:
+                self._draw_find_bar(c, ed_x, tabbar_y + TABBAR_H, ed_w, find_h)
             # editor backdrop
             c.rect(ed_x, ed_sci_y, ed_w, ed_sci_h, th.editor_bg)
             self._place_sci(ed_x, ed_sci_y, ed_w, ed_sci_h)

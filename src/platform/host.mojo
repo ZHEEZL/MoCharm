@@ -76,6 +76,7 @@ comptime VK_DOWN = 40
 comptime VK_DELETE = 46
 comptime VK_F1 = 112
 comptime VK_F2 = 113
+comptime VK_F3 = 114
 comptime VK_F4 = 115
 comptime VK_F5 = 116
 comptime VK_F6 = 117
@@ -305,6 +306,10 @@ def sci_set_rect(x: Int, y: Int, w: Int, h: Int):
 
 def sci_show(visible: Bool):
     external_call["mc_sci_show", NoneType](Int32(1) if visible else Int32(0))
+
+
+def sci_set_dark(dark: Bool):
+    external_call["mc_sci_set_dark", NoneType](Int32(1) if dark else Int32(0))
 
 
 def sci_focus():

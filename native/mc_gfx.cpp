@@ -48,8 +48,21 @@ void mc_push_event(int type, int x, int y, int a, int b, int c, int d, int surfa
     g.evHead = next;
 }
 
+// Tracked modifier state, updated from the keyboard messages as they arrive.
+// GetKeyState reflects the state at drain time and loses fast chords.
+static void mc_track_mods(int vk, bool down) {
+    int bit = 0;
+    if (vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT) bit = MC_MOD_SHIFT;
+    else if (vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL) bit = MC_MOD_CTRL;
+    else if (vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU) bit = MC_MOD_ALT;
+    if (!bit) return;
+    if (down) g.mods |= bit; else g.mods &= ~bit;
+}
+
 int mc_mods_key() {
-    int m = 0;
+    int m = g.mods;
+    // Trust the tracked state, but fold in the live state so a chord whose
+    // key-down was swallowed elsewhere (e.g. by the IME) still registers.
     if (GetKeyState(VK_SHIFT) & 0x8000) m |= MC_MOD_SHIFT;
     if (GetKeyState(VK_CONTROL) & 0x8000) m |= MC_MOD_CTRL;
     if (GetKeyState(VK_MENU) & 0x8000) m |= MC_MOD_ALT;
@@ -72,7 +85,7 @@ int mc_logical(int px) {
 HWND mc_main_hwnd() { return g.hwnd; }
 
 bool mc_is_global_shortcut(int vk, int mods) {
-    if (vk == VK_F5 || vk == VK_F6 || vk == VK_F7 || vk == VK_F9) return true;
+    if (vk == VK_F3 || vk == VK_F5 || vk == VK_F6 || vk == VK_F7 || vk == VK_F9) return true;
     if (mods & MC_MOD_CTRL) {
         switch (vk) {
             case 'S': case 'N': case 'O': case 'W': case 'P': case 'B':
@@ -482,22 +495,27 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         }
         case WM_KEYDOWN: {
+            mc_track_mods((int)w, true);
             mc_push_event(EV_KEY_DOWN, 0, 0, (int)w, mc_mods_key(), 0, 0, 0);
             return 0;
         }
         case WM_KEYUP: {
+            mc_track_mods((int)w, false);
             mc_push_event(EV_KEY_UP, 0, 0, (int)w, mc_mods_key(), 0, 0, 0);
             return 0;
         }
         case WM_SYSKEYDOWN: {
             int vk = (int)w;
+            mc_track_mods(vk, true);
             int mods = mc_mods_key();
             if (vk == VK_F4 && (mods & MC_MOD_ALT)) return DefWindowProcW(h, m, w, l);
             if (vk == VK_SPACE) return 0;
             mc_push_event(EV_KEY_DOWN, 0, 0, vk, mods, 0, 0, 0);
             return 0;
         }
-        case WM_SYSKEYUP: return 0;
+        case WM_SYSKEYUP:
+            mc_track_mods((int)w, false);
+            return 0;
         case WM_SYSCHAR: return 0;
         case WM_CHAR: {
             static wchar_t pendingHigh = 0;
@@ -514,9 +532,9 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         }
         case WM_SETFOCUS: mc_push_event(EV_FOCUS_IN); return 0;
-        case WM_KILLFOCUS: mc_push_event(EV_FOCUS_OUT); return 0;
+        case WM_KILLFOCUS: g.mods = 0; mc_push_event(EV_FOCUS_OUT); return 0;
         case WM_ACTIVATE: {
-            if (LOWORD(w) == WA_INACTIVE) mc_push_event(EV_DEACTIVATE);
+            if (LOWORD(w) == WA_INACTIVE) { g.mods = 0; mc_push_event(EV_DEACTIVATE); }
             return 0;
         }
         case WM_NOTIFY: {
@@ -563,6 +581,11 @@ static void pump_messages() {
     MSG msg;
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
         if (msg.message == WM_QUIT) { mc_push_event(EV_QUIT); continue; }
+        if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) {
+            mc_track_mods((int)msg.wParam, true);
+        } else if (msg.message == WM_KEYUP || msg.message == WM_SYSKEYUP) {
+            mc_track_mods((int)msg.wParam, false);
+        }
         if ((msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) && msg.hwnd != g.hwnd) {
             int mods = mc_mods_key();
             if (mc_is_global_shortcut((int)msg.wParam, mods)) {

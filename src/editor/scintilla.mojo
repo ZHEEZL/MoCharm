@@ -56,6 +56,7 @@ def _ref(c: UInt32) -> Int:
 
 
 def configure(th: Theme, font: String, size_px: Float32, scale: Float32) -> None:
+    host.sci_set_dark(th.is_dark)
     # Default style first, then propagate to every style id.
     host.sci_style_set(STYLE_DEFAULT, th.editor_fg, th.editor_bg, False, False, False, font, size_px)
     host.sci_send(SCI_STYLECLEARALL, 0, 0)

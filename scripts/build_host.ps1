@@ -9,7 +9,7 @@ if ($Clean) { Remove-Item -Force -ErrorAction SilentlyContinue "$obj\*.obj", "$b
 
 $vcvars = 'D:\VSBuildTools\VC\Auxiliary\Build\vcvars64.bat'
 $src = @('native\mc_gfx.cpp', 'native\mc_sys.cpp')
-$cl = "call `"$vcvars`" >nul && cl /nologo /std:c++17 /O2 /EHsc /utf-8 /LD $($src -join ' ') /Fe:`"$bin\mocharm_host.dll`" /Fo:`"$obj\\`" /link /IMPLIB:`"$bin\mocharm_host.lib`" d2d1.lib dwrite.lib dwmapi.lib ole32.lib shell32.lib user32.lib gdi32.lib advapi32.lib oleacc.lib"
+$cl = "call `"$vcvars`" >nul && cl /nologo /std:c++17 /O2 /EHsc /utf-8 /LD $($src -join ' ') /Fe:`"$bin\mocharm_host.dll`" /Fo:`"$obj\\`" /link /IMPLIB:`"$bin\mocharm_host.lib`" d2d1.lib dwrite.lib dwmapi.lib uxtheme.lib ole32.lib shell32.lib user32.lib gdi32.lib advapi32.lib oleacc.lib"
 Push-Location $root
 try {
     $out = cmd /c $cl 2>&1 | Out-String

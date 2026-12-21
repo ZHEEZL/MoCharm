@@ -92,6 +92,17 @@ comptime A_DLG_FONT_RESET = 93
 comptime A_DRAG_SIDEBAR = 100
 comptime A_DRAG_PANEL = 101
 
+comptime A_FIND_OPEN = 110
+comptime A_FIND_REPLACE = 111
+comptime A_FIND_NEXT = 112
+comptime A_FIND_PREV = 113
+comptime A_FIND_CLOSE = 114
+comptime A_FIND_FIELD = 115
+comptime A_REPL_FIELD = 116
+comptime A_FIND_CASE = 117
+comptime A_REPLACE_ONE = 118
+comptime A_REPLACE_ALL = 119
+
 
 @fieldwise_init
 struct Tab(Movable, Copyable, ImplicitlyCopyable):

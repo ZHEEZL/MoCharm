@@ -12,6 +12,7 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <dwmapi.h>
+#include <uxtheme.h>
 #include <shobjidl.h>
 #include <shlobj.h>
 #include <shellapi.h>
@@ -122,6 +123,10 @@ struct McState {
     int minW = 640, minH = 480;
     int cursorType = 0;
     float scale = 1.0f;
+    // Modifier state tracked from keyboard messages themselves. GetKeyState is
+    // read when the queue is drained, by which time a fast Ctrl+F may already
+    // have released Ctrl, so the shortcut would arrive as a plain 'f'.
+    int mods = 0;
     McEvent events[MC_EVENT_MAX];
     int evHead = 0, evTail = 0;
     McCmdList lists[2];

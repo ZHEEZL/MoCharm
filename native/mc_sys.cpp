@@ -91,6 +91,17 @@ MC_API void mc_sci_set_rect(int x, int y, int w, int h) {
     SetWindowPos(g.sci, nullptr, px, py, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
+MC_API void mc_sci_set_dark(int dark) {
+    if (!g.sci) return;
+    BOOL d = dark ? TRUE : FALSE;
+    DwmSetWindowAttribute(g.sci, 20, &d, sizeof(d));
+    DwmSetWindowAttribute(g.sci, 19, &d, sizeof(d));
+    // This Scintilla build has no built-in dark mode, so the scrollbars are
+    // painted by Windows. DarkMode_Explorer is the documented way to get dark
+    // native scrollbars on Windows 10 1809+ and 11.
+    SetWindowTheme(g.sci, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+}
+
 MC_API void mc_sci_show(int visible) {
     if (!g.sci) return;
     ShowWindow(g.sci, visible ? SW_SHOWNA : SW_HIDE);
