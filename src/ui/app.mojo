@@ -473,7 +473,7 @@ struct App(Movable):
                 found = host.sci_search(needle, flags, 0, total, pair)
         if found:
             host.sci_send(2160, Int(pair[0]), Int(pair[1]))  # SCI_SETSEL
-            host.sci_send(2167, 0, 0)  # SCI_SCROLLCARET
+            host.sci_send(2169, 0, 0)  # SCI_SCROLLCARET
             self.find_msg = ""
         else:
             self.find_msg = "No matches"
