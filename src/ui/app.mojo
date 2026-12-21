@@ -96,6 +96,7 @@ from src.ui.model import (
     A_GOTO_FIELD,
     A_GOTO_APPLY,
     A_GOTO_CLOSE,
+    A_EOL_TOGGLE,
     Tab,
     Hit,
     PopupItem,
@@ -169,6 +170,26 @@ def find_hit(hits: List[Hit], x: Int, y: Int) -> Int:
             return i
         i -= 1
     return -1
+
+
+def detect_eol(text: String) -> Int:
+    # Scintilla SC_EOL_CRLF = 0, SC_EOL_LF = 2. Default to CRLF on Windows
+    # when the file has no line break yet.
+    var n = text.byte_length()
+    var i = 0
+    while i < n:
+        if Int(text.unsafe_ptr()[i]) == 10:
+            if i > 0 and Int(text.unsafe_ptr()[i - 1]) == 13:
+                return 0
+            return 2
+        i += 1
+    return 0
+
+
+def eol_label(mode: Int) -> String:
+    if mode == 2:
+        return "LF"
+    return "CRLF"
 
 
 def clamp_int(v: Int, lo: Int, hi: Int) -> Int:
@@ -536,7 +557,7 @@ struct App(Movable):
         if not host.fs_exists(full):
             return -1
         var text = strip_bom(host.fs_read(full))
-        self.tabs.append(Tab(full, file_name(full), text, False, 1, 1, 0, 0, False))
+        self.tabs.append(Tab(full, file_name(full), text, False, 1, 1, 0, 0, False, detect_eol(text)))
         return len(self.tabs) - 1
 
     def open_path(mut self, path: String) -> None:
@@ -569,6 +590,7 @@ struct App(Movable):
         self.active = idx
         var txt = self.tabs[idx].text
         scintilla.set_text(txt)
+        scintilla.set_eol_mode(self.tabs[idx].eol)
         self.refresh_lex()
         var pos = clamp_int(self.tabs[idx].pos, 0, txt.byte_length())
         scintilla.goto_pos(pos)
@@ -591,7 +613,7 @@ struct App(Movable):
                 break
             n += 1
         var name = "untitled-" + String(n) + ".mojo"
-        self.tabs.append(Tab("", name, "", False, 1, 1, 0, 0, True))
+        self.tabs.append(Tab("", name, "", False, 1, 1, 0, 0, True, 0))
         self.activate(len(self.tabs) - 1)
         self.status_msg = "New file " + name
         self.dirty = True
@@ -608,6 +630,7 @@ struct App(Movable):
         if self.tabs[idx].path.byte_length() == 0:
             return self.save_as_active()
         var text = scintilla.get_text()
+        self.tabs[idx].eol = scintilla.get_eol_mode()
         if host.fs_write(self.tabs[idx].path, text):
             self.tabs[idx].text = text
             self.tabs[idx].dirty = False
@@ -643,6 +666,7 @@ struct App(Movable):
         self.tabs[idx].text = text
         self.tabs[idx].dirty = False
         self.tabs[idx].untitled = False
+        self.tabs[idx].eol = scintilla.get_eol_mode()
         self.status_msg = "Saved " + self.tabs[idx].name
         if self.project.root.byte_length() > 0:
             self.project.refresh()
@@ -1377,6 +1401,22 @@ struct App(Movable):
             self._apply_goto()
         elif action == A_GOTO_CLOSE:
             self.close_popup()
+        elif action == A_EOL_TOGGLE:
+            self._toggle_eol()
+
+    def _toggle_eol(mut self) -> None:
+        if not self.has_tab():
+            return
+        var cur = self.tabs[self.active].eol
+        var nxt = 2 if cur == 0 else 0
+        # Convert the whole buffer so the file is written with the chosen endings.
+        _ = host.sci_send(2029, nxt, 0)  # SCI_CONVERTEOLS
+        _ = host.sci_send(2031, nxt, 0)  # SCI_SETEOLMODE
+        self.tabs[self.active].eol = nxt
+        self.tabs[self.active].dirty = True
+        self._update_title()
+        self.status_msg = "Line endings: " + eol_label(nxt)
+        self.dirty = True
 
     def _open_goto(mut self) -> None:
         if not self.has_tab():
@@ -2532,6 +2572,9 @@ struct App(Movable):
             right_cols.append(th.text)
         right_items.append("UTF-8")
         right_cols.append(th.text_soft)
+        if self.has_tab():
+            right_items.append(eol_label(self.tabs[self.active].eol))
+            right_cols.append(th.text_soft)
         right_items.append("Mojo")
         right_cols.append(th.text_soft)
         if self.sdk.found:
@@ -2546,6 +2589,8 @@ struct App(Movable):
             var rw = c.text_w(right_items[ri], 11.5, 500)
             rx -= rw
             c.text(right_items[ri], rx, sy, rw + 2, SB_H, 11.5, 500, right_cols[ri], LEFT | VCENTER)
+            if self.has_tab() and right_items[ri] == eol_label(self.tabs[self.active].eol):
+                self.hits.append(Hit(rx - 4, sy, rw + 8, SB_H, A_EOL_TOGGLE, 0))
             rx -= 14
         # left side
         var lx = 10

@@ -108,6 +108,7 @@ comptime A_GOTO_OPEN = 121
 comptime A_GOTO_FIELD = 122
 comptime A_GOTO_APPLY = 123
 comptime A_GOTO_CLOSE = 124
+comptime A_EOL_TOGGLE = 125
 
 
 @fieldwise_init
@@ -121,6 +122,7 @@ struct Tab(Movable, Copyable, ImplicitlyCopyable):
     var pos: Int
     var top_line: Int
     var untitled: Bool
+    var eol: Int  # 0 = CRLF, 2 = LF (Scintilla SC_EOL_* values)
 
 
 @fieldwise_init
