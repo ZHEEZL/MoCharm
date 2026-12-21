@@ -161,6 +161,12 @@ from src.settings.settings import (
     save_session,
     recent_list,
     recent_add,
+    write_lock,
+    clear_lock,
+    crashed_last_run,
+    save_recovery,
+    load_recovery,
+    clear_recovery,
     Session,
 )
 from src.workspace.project import Project, TreeRow
@@ -311,6 +317,7 @@ struct App(Movable):
     var tab_drag_tw: Int
     var tab_drag_ed_x: Int
     var ext_check_ms: Int
+    var recovery_ms: Int
     var autoclose_busy: Bool
     var split_on: Bool
     var split_x: Int
@@ -423,6 +430,7 @@ struct App(Movable):
         self.tab_drag_tw = 190
         self.tab_drag_ed_x = 0
         self.ext_check_ms = 0
+        self.recovery_ms = 0
         self.autoclose_busy = False
         self.split_on = False
         self.split_x = -1
@@ -1039,6 +1047,57 @@ struct App(Movable):
         self._update_title()
         self._save_session_state()
         self.dirty = True
+
+    def _autosave_recovery(mut self) -> None:
+        # Every ~3 s, snapshot unsaved buffers so a crash does not lose them.
+        var now = host.time_ms()
+        if now - self.recovery_ms < 3000:
+            return
+        self.recovery_ms = now
+        var bufs = List[String]()
+        var paths = List[String]()
+        for k in range(len(self.tabs)):
+            if self.tabs[k].dirty:
+                var text = self.tabs[k].text
+                if k == self.active and self.has_tab():
+                    text = scintilla.get_text()
+                bufs.append(text)
+                paths.append(self.tabs[k].path)
+        if len(bufs) > 0:
+            save_recovery(bufs, paths)
+        else:
+            clear_recovery()
+
+    def _recover_after_crash(mut self) -> None:
+        # Called at startup when the previous run left the lock file behind.
+        var rec = load_recovery()
+        if len(rec) == 0:
+            return
+        var restored = 0
+        for k in range(len(rec)):
+            var item = rec[k]
+            var tab = str_find(item, "\t")
+            if tab < 0:
+                continue
+            var path = substr(item, 0, tab)
+            var text = substr(item, tab + 1, item.byte_length())
+            var idx = -1
+            if path.byte_length() > 0 and host.fs_exists(path):
+                idx = self._load_file_tab(path)
+            if idx < 0:
+                # Untitled buffer: recreate it as a new tab.
+                var name = "recovered-" + String(k + 1) + ".mojo"
+                self.tabs.append(Tab("", name, text, True, 1, 1, 0, 0, True, 0, 0))
+                idx = len(self.tabs) - 1
+            else:
+                self.tabs[idx].text = text
+                self.tabs[idx].dirty = True
+            restored += 1
+        if restored > 0:
+            self.active = -1
+            self.activate(0)
+            self.status_msg = "Recovered " + String(restored) + " unsaved buffer(s) after a crash"
+            self.dirty = True
 
     def _restore_session(mut self) -> None:
         var sess = load_session()
@@ -1937,6 +1996,8 @@ struct App(Movable):
         self.settings.bottom_tab = self.bottom_tab
         save_settings(self.settings)
         self._save_session_state()
+        clear_recovery()
+        clear_lock()
         self.quit_requested = True
 
     # --------------------------------------------------------------- input
@@ -2529,6 +2590,7 @@ struct App(Movable):
                     # caret moved: re-evaluate the bracket pair under it
                     self._update_braces()
             self._check_external_changes()
+            self._autosave_recovery()
             self._term_poll()
             if self.dirty:
                 self.dirty = False
@@ -3900,6 +3962,11 @@ def run_app() raises:
     app.reconfigure_editor()
     app._restore_session()
     app._open_cli()
+    # Crash recovery: the lock file survives only when the last run died hard.
+    # Runs after CLI files are open so the recovery message is the one shown.
+    if crashed_last_run():
+        app._recover_after_crash()
+    write_lock()
     # PyCharm-style: no project/tab open -> the separate welcome window is the
     # entry point; the IDE window stays hidden until something is opened.
     if len(app.tabs) == 0:

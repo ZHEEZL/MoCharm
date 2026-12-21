@@ -164,6 +164,89 @@ struct Session(Movable, Copyable):
     var active: Int
 
 
+def lock_file() -> String:
+    return join(host.fs_config_dir(), "session.lock")
+
+
+def recovery_dir() -> String:
+    return join(host.fs_config_dir(), "recovery")
+
+
+def recovery_file(index: Int) -> String:
+    return join(recovery_dir(), "buf-" + String(index) + ".txt")
+
+
+def recovery_meta() -> String:
+    return join(recovery_dir(), "meta.txt")
+
+
+def write_lock() -> None:
+    # Written at startup and removed on a clean exit. If it is still there on
+    # the next start, the previous run crashed and recovery/ may hold buffers.
+    _ = host.fs_write(lock_file(), "running")
+
+
+def clear_lock() -> None:
+    _ = host.fs_remove(lock_file())
+
+
+def crashed_last_run() -> Bool:
+    return host.fs_exists(lock_file())
+
+
+def save_recovery(buffers: List[String], paths: List[String]) -> None:
+    # Persist unsaved buffers: buf-N.txt holds the text, meta.txt the origin.
+    _ = host.fs_mkdirs(recovery_dir())
+    var meta = String()
+    for k in range(len(buffers)):
+        var p = ""
+        if k < len(paths):
+            p = paths[k]
+        meta += "buf " + String(k) + " " + p + "\n"
+        _ = host.fs_write(recovery_file(k), buffers[k])
+    _ = host.fs_write(recovery_meta(), meta)
+
+
+def load_recovery() -> List[String]:
+    # Returns recovered buffers as "path\ttext" pairs (path may be empty).
+    var out = List[String]()
+    var meta = host.fs_read(recovery_meta())
+    if meta.byte_length() == 0:
+        return out^
+    var lines = split_lines(meta)
+    for k in range(len(lines)):
+        var line = lines[k]
+        if line.byte_length() > 0 and Int(line.unsafe_ptr()[line.byte_length() - 1]) == 13:
+            line = substr(line, 0, line.byte_length() - 1)
+        if not line.startswith("buf "):
+            continue
+        var rest = substr(line, 4, line.byte_length())
+        var sp = str_find(rest, " ")
+        if sp <= 0:
+            continue
+        var idx = _to_int(substr(rest, 0, sp))
+        var path = substr(rest, sp + 1, rest.byte_length())
+        var text = host.fs_read(recovery_file(idx))
+        if text.byte_length() > 0:
+            out.append(path + "\t" + text)
+    return out^
+
+
+def clear_recovery() -> None:
+    var meta = host.fs_read(recovery_meta())
+    if meta.byte_length() > 0:
+        var lines = split_lines(meta)
+        for k in range(len(lines)):
+            var line = lines[k]
+            if line.startswith("buf "):
+                var rest = substr(line, 4, line.byte_length())
+                var sp = str_find(rest, " ")
+                if sp > 0:
+                    var idx = _to_int(substr(rest, 0, sp))
+                    _ = host.fs_remove(recovery_file(idx))
+    _ = host.fs_remove(recovery_meta())
+
+
 def save_session(tabs: List[String], active: Int, project: String) -> None:
     var out = String()
     out += "project=" + project + "\n"
