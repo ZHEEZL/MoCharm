@@ -1,4 +1,4 @@
-"""Scintilla editor configuration and text access for MoCharm."""
+"""Scintilla editor configuration and text access for moJoJo."""
 
 from std.collections import List
 from src.platform import host

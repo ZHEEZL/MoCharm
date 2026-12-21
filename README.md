@@ -1,9 +1,9 @@
-# MoCharm
+# moJoJo
 
 A native IDE for the Mojo programming language on Windows x64, written primarily in Mojo.
 
 The application logic, UI state, event loop, rendering model and compiler integration are Mojo.
-A small C++ host (`mocharm_host.dll`) provides the Win32 window, Direct2D/DirectWrite drawing,
+A small C++ host (`mojojo_host.dll`) provides the Win32 window, Direct2D/DirectWrite drawing,
 the Scintilla bridge and child-process management behind a stable C ABI.
 
 ## Status
@@ -21,19 +21,19 @@ offending line.
 ## Build
 
 ```powershell
-.\build.ps1              # host DLL + MoCharm.exe -> build\bin
+.\build.ps1              # host DLL + moJoJo.exe -> build\bin
 .\build.ps1 -Clean       # rebuild from scratch
 .\build.ps1 -HostOnly    # only the native host
 ```
 
-Output: `build\bin\MoCharm.exe` with the runtime DLLs and `Scintilla.dll` staged beside it.
+Output: `build\bin\moJoJo.exe` with the runtime DLLs and `Scintilla.dll` staged beside it.
 
 ## Run
 
 ```powershell
-.\build\bin\MoCharm.exe
-.\build\bin\MoCharm.exe path\to\file.mojo
-.\build\bin\MoCharm.exe path\to\project
+.\build\bin\moJoJo.exe
+.\build\bin\moJoJo.exe path\to\file.mojo
+.\build\bin\moJoJo.exe path\to\project
 ```
 
 ## Layout
@@ -45,8 +45,8 @@ Output: `build\bin\MoCharm.exe` with the runtime DLLs and `Scintilla.dll` staged
 | `src/editor/` | Scintilla configuration, Mojo lexer |
 | `src/compiler/` | SDK detection, process jobs, diagnostics parser |
 | `src/workspace/` | Project tree scanning |
-| `src/settings/` | Settings and session persistence (`%APPDATA%\MoCharm`) |
-| `src/platform/host.mojo` | Typed bindings to `mocharm_host.dll` |
+| `src/settings/` | Settings and session persistence (`%APPDATA%\moJoJo`) |
+| `src/platform/host.mojo` | Typed bindings to `mojojo_host.dll` |
 | `native/` | C++ host: Win32, Direct2D, DirectWrite, Scintilla, processes |
 | `third_party/scintilla/` | Scintilla 5.7 (BSD) |
 

@@ -1,13 +1,13 @@
-# HANDOFF — MoCharm
+# HANDOFF — moJoJo
 
 State as of 2026-12-21. Read this before touching anything.
 
 ## What works right now (verified)
 
-- `.\build.ps1` builds `build\bin\mocharm_host.dll` and `build\bin\MoCharm.exe` (~20 s total).
+- `.\build.ps1` builds `build\bin\mojojo_host.dll` and `build\bin\moJoJo.exe` (~20 s total).
   App compile alone is ~10–24 s with `-O2`.
-- `build\bin\MoCharm.exe` starts, restores the last session (`%APPDATA%\MoCharm\session.cfg`),
-  and opens a window titled `hello.mojo - demo - MoCharm` with the demo project.
+- `build\bin\moJoJo.exe` starts, restores the last session (`%APPDATA%\moJoJo\session.cfg`),
+  and opens a window titled `hello.mojo - demo - moJoJo` with the demo project.
 - Idle working set measured at ~57 MB.
 - Editor: Scintilla 5.7, Mojo lexer in `src/editor/lexer.mojo`, tabs, dirty markers, save/save-as.
 - Run/Build/Run EXE/Stop via `cmd.exe` child processes (`native/mc_sys.cpp`, job objects + pipes).
@@ -86,11 +86,11 @@ via `SCI_GETDOCPOINTER` / `SCI_ADDREFDOCUMENT` / `SCI_SETDOCPOINTER`.
 - `App` struct holds all state; `draw()` rebuilds `hits` (click regions) each frame and emits a
   display list to surface 0. Popups/menus/settings use surface 1 (`draw_popup`).
 - `src/platform/host.mojo` is the only FFI boundary: every `mc_*` function is a direct C call
-  through `mocharm_host.lib` (`-Xlinker build\bin\mocharm_host.lib`).
+  through `mojojo_host.lib` (`-Xlinker build\bin\mojojo_host.lib`).
 - `native/mc_gfx.cpp`: window, message pump, D2D/DWrite display list, popup surface, Scintilla
   child window hosting, event queue.
 - `native/mc_sys.cpp`: Scintilla messages, child processes, dialogs, clipboard, filesystem,
-  settings dir (`%APPDATA%\MoCharm`).
+  settings dir (`%APPDATA%\moJoJo`).
 - `src/ui/model.mojo`: layout constants and all action ids (`A_*`). New UI actions go here first.
 
 ## Testing UI without a human
@@ -105,8 +105,8 @@ powershell -File scripts\sendinput.ps1 -ProcessId <pid> -Sequence "ctrl+h|text:H
 powershell -File scripts\click_hit.ps1 -ProcessId <pid> -Action 119
 ```
 
-`MOCHARM_UI_DUMP=<path>` makes the app write window size, editor rect, hit regions and
-popup geometry every frame; `MOCHARM_KEYLOG=<path>` is not compiled in any more (it was a
+`MOJOJO_UI_DUMP=<path>` makes the app write window size, editor rect, hit regions and
+popup geometry every frame; `MOJOJO_KEYLOG=<path>` is not compiled in any more (it was a
 temporary diagnostic and was removed).
 
 Note: the test shell is DPI-unaware, so `click_hit.ps1` calls `SetProcessDPIAware` before
@@ -124,11 +124,11 @@ reading window coordinates. Without it clicks land at 1/1.75 of the intended pos
 ```powershell
 .\build.ps1                     # full build
 .\build.ps1 -HostOnly           # C++ host only
-.\build\bin\MoCharm.exe         # run
+.\build\bin\moJoJo.exe         # run
 powershell -File scripts\screenshot.ps1 -ProcessId <pid> -Out build\shot.png
 ```
 
-UI dump for automated checks: set `MOCHARM_UI_DUMP=build\ui_dump.txt` before launching; the app
+UI dump for automated checks: set `MOJOJO_UI_DUMP=build\ui_dump.txt` before launching; the app
 writes window size, editor rect, hit regions and popup geometry every frame.
 
 ## Rules

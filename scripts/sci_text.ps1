@@ -1,4 +1,4 @@
-# Dumps the text of every Scintilla view in a running MoCharm process.
+# Dumps the text of every Scintilla view in a running moJoJo process.
 # Reads character by character with SCI_GETCHARAT (reliable across views).
 # Usage: sci_text.ps1 -ProcessId 123
 param([Parameter(Mandatory = $true)][int]$ProcessId)

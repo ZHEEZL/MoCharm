@@ -1,4 +1,4 @@
-// MoCharm native host layer - Scintilla hosting, child processes, native dialogs.
+// moJoJo native host layer - Scintilla hosting, child processes, native dialogs.
 #include "mc_internal.h"
 #include <algorithm>
 #include <cwctype>
@@ -971,8 +971,18 @@ MC_API int mc_fs_config_dir(char* out, int cap) {
     wchar_t buf[1024];
     DWORD n = GetEnvironmentVariableW(L"APPDATA", buf, 1024);
     std::wstring dir = (n > 0 && n < 1024) ? std::wstring(buf, n) : std::wstring(L".");
-    dir += L"\\MoCharm";
+    dir += L"\\moJoJo";
     mkdirs_w(dir);
+    // One-time migration: settings/session from the old MoCharm folder.
+    std::wstring oldDir = dir.substr(0, dir.size() - 6) + L"\\MoCharm";
+    for (const wchar_t* name : { L"settings.cfg", L"session.cfg" }) {
+        std::wstring dst = dir + L"\\" + name;
+        std::wstring src = oldDir + L"\\" + name;
+        if (GetFileAttributesW(dst.c_str()) == INVALID_FILE_ATTRIBUTES &&
+            GetFileAttributesW(src.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            CopyFileW(src.c_str(), dst.c_str(), FALSE);
+        }
+    }
     fs_put_utf8(dir, out, cap);
     return 1;
 }

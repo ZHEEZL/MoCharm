@@ -1,4 +1,4 @@
-// MoCharm native host layer - window, events, Direct2D/DirectWrite replay, popups.
+// moJoJo native host layer - window, events, Direct2D/DirectWrite replay, popups.
 #include "mc_internal.h"
 
 McState g;
@@ -746,7 +746,7 @@ MC_API int mc_init(void) {
     wc.lpfnWndProc = main_proc;
     wc.hInstance = g.hinst;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.lpszClassName = L"MoCharmMainWindow";
+    wc.lpszClassName = L"moJoJoMainWindow";
     if (!RegisterClassExW(&wc)) return 0;
 
     WNDCLASSEXW wc2{};
@@ -754,10 +754,10 @@ MC_API int mc_init(void) {
     wc2.lpfnWndProc = popup_proc;
     wc2.hInstance = g.hinst;
     wc2.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc2.lpszClassName = L"MoCharmPopupWindow";
+    wc2.lpszClassName = L"moJoJoPopupWindow";
     if (!RegisterClassExW(&wc2)) return 0;
 
-    g.popup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, L"MoCharmPopupWindow", L"",
+    g.popup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, L"moJoJoPopupWindow", L"",
                               WS_POPUP | WS_CLIPCHILDREN, 0, 0, 100, 100, nullptr, nullptr, g.hinst, nullptr);
 
     WNDCLASSEXW wc3{};
@@ -766,7 +766,7 @@ MC_API int mc_init(void) {
     wc3.lpfnWndProc = welcome_proc;
     wc3.hInstance = g.hinst;
     wc3.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc3.lpszClassName = L"MoCharmWelcomeWindow";
+    wc3.lpszClassName = L"moJoJoWelcomeWindow";
     if (!RegisterClassExW(&wc3)) return 0;
     mc_procs_init();
     return 1;
@@ -798,7 +798,7 @@ MC_API int mc_welcome_create(const char* title, int title_len, int wlogical, int
     if (x < 0) x = 0;
     if (y < 0) y = 0;
     std::wstring wt = mc_utf8_to_wide(title, title_len);
-    g.welcome = CreateWindowExW(0, L"MoCharmWelcomeWindow", wt.c_str(), style, x, y, ww, wh,
+    g.welcome = CreateWindowExW(0, L"moJoJoWelcomeWindow", wt.c_str(), style, x, y, ww, wh,
                                 nullptr, nullptr, g.hinst, nullptr);
     if (!g.welcome) return 0;
     BOOL dark = g.darkTitle ? TRUE : FALSE;
@@ -865,7 +865,7 @@ MC_API int mc_window_create(const char* title, int title_len, int wlogical, int 
     if (x < 0) x = 0;
     if (y < 0) y = 0;
     std::wstring wt = mc_utf8_to_wide(title, title_len);
-    g.hwnd = CreateWindowExW(0, L"MoCharmMainWindow", wt.c_str(), style, x, y, ww, wh,
+    g.hwnd = CreateWindowExW(0, L"moJoJoMainWindow", wt.c_str(), style, x, y, ww, wh,
                              nullptr, nullptr, g.hinst, nullptr);
     if (!g.hwnd) return 0;
     mc_apply_dark_title();

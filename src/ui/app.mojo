@@ -1,4 +1,4 @@
-"""The MoCharm application: state, event handling, rendering, actions."""
+"""The moJoJo application: state, event handling, rendering, actions."""
 
 from std.collections import List
 from src.platform import host
@@ -383,7 +383,7 @@ struct App(Movable):
         self.sci_h = -1
         self.sci_visible = False
         self.want_sci_focus = False
-        self.dump_path = host.getenv("MOCHARM_UI_DUMP")
+        self.dump_path = host.getenv("MOJOJO_UI_DUMP")
         self.status_msg = ""
         self.dpi = 0
         self.animating = False
@@ -444,15 +444,15 @@ struct App(Movable):
         return self.job.kind != JOB_NONE and not self.job.done
 
     def _update_title(mut self) -> None:
-        var t = "MoCharm"
+        var t = "moJoJo"
         if self.has_tab():
             var tag = self.tabs[self.active].name
             if self.tabs[self.active].dirty:
                 tag += " *"
             if self.project.root.byte_length() > 0:
-                t = tag + " - " + self.project.name() + " - MoCharm"
+                t = tag + " - " + self.project.name() + " - moJoJo"
             else:
-                t = tag + " - MoCharm"
+                t = tag + " - moJoJo"
         if t != self.title:
             self.title = t
             host.set_title(t)
@@ -1064,7 +1064,7 @@ struct App(Movable):
                 self.last_exe = self.pending_exe
                 var copied = copy_runtime_dlls(self.sdk.native_dir, dir_name(self.last_exe))
                 self.job.output += (
-                    "\n[MoCharm] Build succeeded -> "
+                    "\n[moJoJo] Build succeeded -> "
                     + self.last_exe
                     + "  (runtime DLLs copied: "
                     + String(copied)
@@ -1072,11 +1072,11 @@ struct App(Movable):
                 )
                 self.status_msg = "Build succeeded: " + file_name(self.last_exe)
             else:
-                self.job.output += "\n[MoCharm] Build failed (exit code " + String(code) + ")\n"
+                self.job.output += "\n[moJoJo] Build failed (exit code " + String(code) + ")\n"
                 self.status_msg = "Build failed"
             self.diags = parse_diagnostics(self.job.output, self.job.cwd)
         elif kind == JOB_RUN_FILE:
-            self.job.output += "\n[MoCharm] Process exited with code " + String(code) + "\n"
+            self.job.output += "\n[moJoJo] Process exited with code " + String(code) + "\n"
             self.diags = parse_diagnostics(self.job.output, self.job.cwd)
             var errs = count_errors(self.diags)
             if errs > 0:
@@ -1084,7 +1084,7 @@ struct App(Movable):
             else:
                 self.status_msg = "Process exited (" + String(code) + ")"
         elif kind == JOB_RUN_EXE:
-            self.job.output += "\n[MoCharm] Built executable exited with code " + String(code) + "\n"
+            self.job.output += "\n[moJoJo] Built executable exited with code " + String(code) + "\n"
             self.status_msg = "Built executable exited (" + String(code) + ")"
         elif kind == JOB_CLONE:
             self.clone_busy = False
@@ -1109,7 +1109,7 @@ struct App(Movable):
             self.dirty = True
             return
         kill_job(self.job)
-        self.job.output += "\n[MoCharm] Stopped by user\n"
+        self.job.output += "\n[moJoJo] Stopped by user\n"
         self.status_msg = "Stopped"
         self.dirty = True
 
@@ -1134,7 +1134,7 @@ struct App(Movable):
         self.status_msg = "Mojo SDK not found"
         host.msgbox(
             "Mojo SDK not found",
-            "MoCharm could not locate mojo.cmd.\n\nSet the SDK path in Settings (File > Settings) or install the Mojo SDK and make mojo.cmd available on PATH.",
+            "moJoJo could not locate mojo.cmd.\n\nSet the SDK path in Settings (File > Settings) or install the Mojo SDK and make mojo.cmd available on PATH.",
         )
         self.open_settings_dialog()
         return False
@@ -1351,8 +1351,8 @@ struct App(Movable):
             items.append(menu_sep())
             items.append(PopupItem("Stop", "F9", A_STOP, 0, self.job_active(), 0))
         elif which == 4:
-            items.append(menu_item("About MoCharm", "F1", A_ABOUT))
-            items.append(menu_item("MoCharm on GitHub", "", A_GITHUB))
+            items.append(menu_item("About moJoJo", "F1", A_ABOUT))
+            items.append(menu_item("moJoJo on GitHub", "", A_GITHUB))
             items.append(menu_sep())
             items.append(menu_item("Settings...", "Ctrl+,", A_SETTINGS))
         return items^
@@ -2782,7 +2782,7 @@ struct App(Movable):
         c.rect(0, 0, self.w, MB_H, th.panel)
         c.line(0, MB_H - 1, self.w, MB_H - 1, th.border_soft)
         icons.logo(c, 20, 16, 15, th.accent, th.accent_fg)
-        c.text("MoCharm", 34, 0, 72, MB_H, 13.0, 700, th.text, LEFT | VCENTER)
+        c.text("moJoJo", 34, 0, 72, MB_H, 13.0, 700, th.text, LEFT | VCENTER)
         var labels = List[String]()
         labels.append("File")
         labels.append("Edit")
@@ -3145,7 +3145,7 @@ struct App(Movable):
                             col = th.error
                         elif str_find(line, "warning:") >= 0:
                             col = th.warning
-                        elif line.startswith("[MoCharm]"):
+                        elif line.startswith("[moJoJo]"):
                             col = th.accent
                         elif line.startswith("$ "):
                             col = th.text_soft
@@ -3437,7 +3437,7 @@ struct App(Movable):
         # PyCharm-style: the welcome screen is its own window. It is shown when
         # no project/tab is open; the main IDE window stays hidden until one is.
         if not self.welcome_on:
-            if not host.welcome_create("MoCharm", 820, 560):
+            if not host.welcome_create("moJoJo", 820, 560):
                 return
             self.welcome_on = True
         host.welcome_show(True)
@@ -3559,7 +3559,7 @@ struct App(Movable):
         var cx = x + w // 2
         var hy = y + 28
         icons.logo(c, cx, hy, 44, th.accent, th.accent_fg)
-        c.text("MoCharm", x, hy + 26, w, 30, 22.0, 700, th.text, CENTER | VCENTER)
+        c.text("moJoJo", x, hy + 26, w, 30, 22.0, 700, th.text, CENTER | VCENTER)
         c.text("A native Mojo IDE for Windows", x, hy + 56, w, 20, 12.5, 400, th.text_soft, CENTER | VCENTER)
         # Two columns: actions on the left, recent projects on the right.
         var col_gap = 28
@@ -3669,7 +3669,7 @@ struct App(Movable):
         c.rect(0, 0, pw, ph, th.panel_alt, 10)
         c.outline(0, 0, pw, ph, th.border, 10)
         icons.logo(c, 46, 46, 46, th.accent, th.accent_fg)
-        c.text("MoCharm", 82, 22, pw - 100, 32, 22.0, 700, th.text, LEFT | VCENTER)
+        c.text("moJoJo", 82, 22, pw - 100, 32, 22.0, 700, th.text, LEFT | VCENTER)
         c.text("Version 0.1.0", 82, 52, pw - 100, 20, 12.0, 400, th.text_soft, LEFT | VCENTER)
         c.line(24, 88, pw - 24, 88, th.border_soft)
         c.text("A native Mojo IDE for Windows.", 24, 98, pw - 48, 22, 12.5, 500, th.text, LEFT | VCENTER)
@@ -3682,7 +3682,7 @@ struct App(Movable):
 
 def run_app() raises:
     if not host.init():
-        print("MoCharm: host initialization failed")
+        print("moJoJo: host initialization failed")
         return
     var st = load_settings()
     var ww = 1220
@@ -3691,8 +3691,8 @@ def run_app() raises:
         ww = st.window_w
     if st.window_h >= 460:
         wh = st.window_h
-    if not host.window_create("MoCharm", ww, wh):
-        print("MoCharm: window creation failed")
+    if not host.window_create("moJoJo", ww, wh):
+        print("moJoJo: window creation failed")
         return
     host.set_min_size(720, 460)
     var app = App(st, detect_sdk(st.sdk_path))

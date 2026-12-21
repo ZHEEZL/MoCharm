@@ -1,6 +1,6 @@
-"""Typed bindings to the native MoCharm host library (mocharm_host.dll).
+"""Typed bindings to the native moJoJo host library (mojojo_host.dll).
 
-The host is linked through its import library (mocharm_host.lib) so every
+The host is linked through its import library (mojojo_host.lib) so every
 wrapper below is a direct C call. All coordinates are logical pixels
 (96 DPI); the host applies the monitor DPI scale.
 """

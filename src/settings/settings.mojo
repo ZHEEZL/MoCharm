@@ -1,4 +1,4 @@
-"""Persistent settings and session state stored under %APPDATA%\\MoCharm."""
+"""Persistent settings and session state stored under %APPDATA%\\moJoJo."""
 
 from std.collections import List
 from src.platform import host

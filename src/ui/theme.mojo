@@ -1,4 +1,4 @@
-"""MoCharm color themes (dark and light) and palette helpers."""
+"""moJoJo color themes (dark and light) and palette helpers."""
 
 comptime THEME_DARK = 0
 comptime THEME_LIGHT = 1
@@ -45,7 +45,7 @@ struct Theme(Copyable, Movable, ImplicitlyCopyable):
 
 def dark_theme() -> Theme:
     return Theme(
-        name="MoCharm Dark",
+        name="moJoJo Dark",
         is_dark=True,
         bg=0xFF181A1F,
         panel=0xFF17191E,
@@ -85,7 +85,7 @@ def dark_theme() -> Theme:
 
 def light_theme() -> Theme:
     return Theme(
-        name="MoCharm Light",
+        name="moJoJo Light",
         is_dark=False,
         bg=0xFFF3F4F7,
         panel=0xFFECEEF2,

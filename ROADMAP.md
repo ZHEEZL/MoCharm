@@ -1,4 +1,4 @@
-# MoCharm Roadmap
+# moJoJo Roadmap
 
 ## v0.1 — Working Editor (current)
 

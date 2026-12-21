@@ -2,7 +2,7 @@
 # against the real Scintilla.h. Fails on any mismatch or unknown name.
 # Usage: powershell -File scripts\verify_scintilla_consts.ps1
 param(
-    [string]$Header = 'D:\projects\MoCharm\build\Scintilla.h'
+    [string]$Header = 'D:\projects\moJoJo\build\Scintilla.h'
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot

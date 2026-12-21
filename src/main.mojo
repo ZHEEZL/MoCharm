@@ -1,4 +1,4 @@
-"""MoCharm entry point."""
+"""moJoJo entry point."""
 
 from src.ui.app import run_app
 

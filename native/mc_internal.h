@@ -1,4 +1,4 @@
-// MoCharm native host layer - shared internal declarations.
+// moJoJo native host layer - shared internal declarations.
 // This layer is a thin platform shim: window + Direct2D/DirectWrite command
 // replay, event queue, Scintilla hosting, child process capture and native
 // dialogs. All application logic lives in Mojo (src/).

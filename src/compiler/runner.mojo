@@ -31,7 +31,7 @@ def empty_job() -> Job:
 def start_job(kind: Int, label: String, cmdline: String, cwd: String) -> Job:
     var id = host.proc_start(cmdline, cwd)
     if id <= 0:
-        return Job(0, kind, label, "[MoCharm] failed to start process\n", False, True, -1, 0, cmdline, cwd)
+        return Job(0, kind, label, "[moJoJo] failed to start process\n", False, True, -1, 0, cmdline, cwd)
     return Job(id, kind, label, "", True, False, 0, 0, cmdline, cwd)
 
 

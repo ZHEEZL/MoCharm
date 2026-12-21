@@ -1,5 +1,5 @@
-# MoCharm build script.
-#   .\build.ps1            build host DLL + MoCharm.exe into build\bin
+# moJoJo build script.
+#   .\build.ps1            build host DLL + moJoJo.exe into build\bin
 #   .\build.ps1 -Host      rebuild only the native host (C++)
 #   .\build.ps1 -Clean     remove build\obj and build\bin first
 param(
@@ -25,8 +25,8 @@ if ($HostOnly) { Write-Host 'host only: done'; exit 0 }
 
 # 2) Mojo application
 if (-not (Test-Path $MojoCmd)) { throw "mojo.cmd not found: $MojoCmd (pass -MojoCmd <path>)" }
-$exe = Join-Path $bin 'MoCharm.exe'
-$lib = Join-Path $bin 'mocharm_host.lib'
+$exe = Join-Path $bin 'moJoJo.exe'
+$lib = Join-Path $bin 'mojojo_host.lib'
 Push-Location $root
 try {
     $t0 = Get-Date

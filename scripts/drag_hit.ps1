@@ -1,4 +1,4 @@
-# Drags from one logical point to another inside the MoCharm window (DPI-aware).
+# Drags from one logical point to another inside the moJoJo window (DPI-aware).
 # Usage: drag_hit.ps1 -ProcessId 123 -X1 350 -Y1 90 -X2 700 -Y2 90
 param(
     [Parameter(Mandatory = $true)][int]$ProcessId,

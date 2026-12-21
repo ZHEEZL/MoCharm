@@ -1,9 +1,9 @@
-# Clicks the centre of a hit region from the MoCharm UI dump.
+# Clicks the centre of a hit region from the moJoJo UI dump.
 # Usage: click_hit.ps1 -ProcessId 123 -Action 119 -Dump build\ui_dump.txt
 param(
     [Parameter(Mandatory = $true)][int]$ProcessId,
     [Parameter(Mandatory = $true)][int]$Action,
-    [string]$Dump = 'D:\projects\MoCharm\build\ui_dump.txt',
+    [string]$Dump = 'D:\projects\moJoJo\build\ui_dump.txt',
     [int]$Index = 0
 )
 Add-Type @'
