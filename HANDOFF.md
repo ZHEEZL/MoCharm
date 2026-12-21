@@ -37,14 +37,17 @@ State as of 2026-12-21. Read this before touching anything.
 2. **Go to Line is done** (e549794): Ctrl+G, digits only, clamps to line count.
    `POPUP_GOTO` is a popup surface; `focus_main()` must be called AFTER `popup_show()`
    or typing lands in the popup window.
-3. **Editor scrollbars are light on the dark theme.** Verified by pixel sampling
-   (149,149,149 band): the Scintilla build in `third_party/scintilla` has no dark mode
-   (no DarkMode strings in the DLL), and `SetWindowTheme(g.sci, L"DarkMode_Explorer")`
-   plus `SetPreferredAppMode(1)` did not change the painted scrollbar. Do not claim it
-   is fixed. Options: a Scintilla build with dark mode, or hide the native scrollbars
-   and draw our own.
-4. **No minimap, split editor, tab drag-reorder, folding UI.** `mc_sci_set_fold_levels`
-   exists in the host; the lexer does not compute fold levels yet.
+3. **Editor scrollbars are light on the dark theme — separate task.** Verified by pixel
+   sampling (149,149,149 band): the Scintilla 5.7 build in `third_party/scintilla` has no
+   dark mode (no DarkMode strings in the DLL). `SetWindowTheme(g.sci, L"DarkMode_Explorer")`,
+   `SetPreferredAppMode(1)` (also tried before window creation) and DWM dark attributes all
+   left the scrollbar at 149,149,149. Do not claim it is fixed. Options: a Scintilla build
+   with dark mode, or hide the native scrollbars and draw our own.
+4. **v0.1 editor features are done**: folding by indentation (`compute_fold_levels` in
+   `src/editor/lexer.mojo`), brace matching highlight, auto-indent, multiple cursors,
+   CRLF/LF per tab, drag tabs, external file change detection, split view, minimap.
+   All Scintilla message constants were re-verified against `Scintilla.h` (commit 29732f7);
+   `scripts/verify_scintilla_consts.ps1` re-runs that check.
 5. **Start screen is minimal** — no recent projects list, no templates, no Git clone, no SDK setup
    wizard. It only shows New File / Open File / Open Folder.
 6. **Terminal tab is a placeholder** — ConPTY not implemented.
@@ -55,8 +58,19 @@ State as of 2026-12-21. Read this before touching anything.
    `src/language`, `src/graphics` (only canvas) are empty `__init__.mojo` placeholders.
 10. Compiler warnings in `src/editor/lexer.mojo` (unused `expect`, deprecated `p[j]`) — harmless,
    clean up when touching the lexer.
-11. `build\demo\hello.mojo` currently contains an intentional error (`not_defined`) left from the
-   diagnostics test. The demo project is in `build\demo`, which is git-ignored.
+11. `build\demo\hello.mojo` is the scratch demo project (git-ignored) and may contain test edits.
+
+## Multi-view Scintilla (split + minimap)
+
+`native/mc_sys.cpp` hosts three Scintilla windows: main (`g.sci`, id 1001), split (`g.sci2`,
+id 1002) and minimap (`g.sci3`, id 1003). The split and minimap views share the main document
+via `SCI_GETDOCPOINTER` / `SCI_ADDREFDOCUMENT` / `SCI_SETDOCPOINTER`.
+
+- `mc_sci_target(0|1|2)` selects which view the following `mc_sci_*` calls act on.
+- `sci_t()` returns the selected view; never use `g.sci` directly in new code.
+- Styles are per view, so the minimap sets its own tiny styles; the lexer pass is applied to
+  all three views in `App.refresh_lex`.
+- The minimap is read-only, has no margins/caret line, and uses `SCI_SETZOOM -8`.
 
 ## Architecture map
 

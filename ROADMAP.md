@@ -14,12 +14,20 @@ Done:
 - Session restore: project, open tabs, active tab
 - Find / replace bar (Ctrl+F / Ctrl+H): case toggle, regex toggle, Prev/Next, Replace, Replace All, F3
 - Go to Line dialog (Ctrl+G)
+- Code folding by indentation, brace matching highlight, auto-indent, multiple cursors
+- CRLF/LF per tab (status bar toggle, SCI_CONVERTEOLS + SCI_SETEOLMODE)
+- Drag tabs to reorder
+- External file change detection (reload when clean, keep edits when dirty)
+- Split editor (second Scintilla view sharing the document)
+- Minimap (third Scintilla view sharing the document)
 - `build.ps1` one-command build
 
 Not yet in v0.1:
-- Dark scrollbars on the editor (the Scintilla build has no dark mode; SetWindowTheme
-  DarkMode_Explorer + SetPreferredAppMode did not change the painted scrollbar)
-- Minimap, split editor, tab drag-reorder, code folding UI
+- Dark scrollbars on the editor: separate task. This Scintilla 5.7 build has no dark mode
+  (no DarkMode strings in the DLL); SetWindowTheme(DarkMode_Explorer) with
+  SetPreferredAppMode(1, before window creation) and DWM dark attributes all left the
+  scrollbar at 149,149,149. Options: a Scintilla build with dark mode, or hide the native
+  scrollbars and draw our own.
 - Recent projects list, project templates, Git clone on the start screen
 - Integrated terminal (ConPTY) — placeholder tab only
 
