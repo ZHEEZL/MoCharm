@@ -29,9 +29,10 @@ State as of 2026-12-21. Read this before touching anything.
 
 ## Known gaps / bugs to fix next
 
-1. **No find/replace UI.** Host functions `mc_sci_search`, `mc_sci_replace_one`,
-   `mc_sci_replace_all` exist in `native/mc_sys.cpp` and are bound in `src/platform/host.mojo`,
-   but nothing in `src/ui/app.mojo` calls them. Add a find bar (Ctrl+F / Ctrl+H) using them.
+1. **Find/replace is done** (commit 70f2d8f): Ctrl+F / Ctrl+H bar, case toggle, Prev/Next,
+   Replace, Replace All, Enter/Shift+Enter, F3, ESC. Uses `mc_sci_search`,
+   `mc_sci_replace_one`, `mc_sci_replace_all`. Regex search is not wired yet (Scintilla
+   supports it via `SCS_REGEXP` = 0x00200000 in the search flags).
 2. **No go-to-line, minimap, split editor, tab drag-reorder, folding UI.** `mc_sci_set_fold_levels`
    exists in the host; the lexer does not compute fold levels yet.
 3. **Start screen is minimal** — no recent projects list, no templates, no Git clone, no SDK setup
@@ -59,6 +60,25 @@ State as of 2026-12-21. Read this before touching anything.
 - `native/mc_sys.cpp`: Scintilla messages, child processes, dialogs, clipboard, filesystem,
   settings dir (`%APPDATA%\MoCharm`).
 - `src/ui/model.mojo`: layout constants and all action ids (`A_*`). New UI actions go here first.
+
+## Testing UI without a human
+
+Do not use `SendKeys`: it delivers characters as `VK_PACKET` (231), so Ctrl+letter
+shortcuts never reach the app. Use the two scripts in `scripts/`:
+
+```powershell
+# real virtual-key input: ctrl+f, text:Hello, enter, esc, tab, f3, ctrl+h, shift+enter ...
+powershell -File scripts\sendinput.ps1 -ProcessId <pid> -Sequence "ctrl+h|text:Hello|tab|text:Hi|enter"
+# click the centre of a hit region from the UI dump (DPI-aware)
+powershell -File scripts\click_hit.ps1 -ProcessId <pid> -Action 119
+```
+
+`MOCHARM_UI_DUMP=<path>` makes the app write window size, editor rect, hit regions and
+popup geometry every frame; `MOCHARM_KEYLOG=<path>` is not compiled in any more (it was a
+temporary diagnostic and was removed).
+
+Note: the test shell is DPI-unaware, so `click_hit.ps1` calls `SetProcessDPIAware` before
+reading window coordinates. Without it clicks land at 1/1.75 of the intended position.
 
 ## How to add a UI action
 
