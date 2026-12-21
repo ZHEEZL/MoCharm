@@ -56,10 +56,19 @@ State as of 2026-12-21. Read this before touching anything.
    All Scintilla message constants were re-verified against `Scintilla.h` (commit 29732f7);
    `scripts/verify_scintilla_consts.ps1` re-runs that check.
    `scripts/sci_text.ps1 -ProcessId <pid>` dumps every view's text for tests.
-5. **Start screen is minimal** — no recent projects list, no templates, no Git clone, no SDK setup
-   wizard. It only shows New File / Open File / Open Folder.
-6. **Terminal tab is a placeholder** — ConPTY not implemented.
-7. **Settings dialog** has no custom color scheme editor; theme is dark/light only.
+5. **v0.2 is done** (commits 31215e0, ba24961, 00a4fc0, 1b63497, c436b0d):
+   - Welcome window is its own top-level window (surface 2, `moJoJoWelcomeWindow`);
+     main window is created hidden and shown when a project/tab opens; closing the
+     last tab returns to the welcome window. Popups anchor to the visible window.
+   - Global search: Ctrl+Shift+F, SEARCH tab, `src/workspace/search.mojo`.
+   - Terminal: ConPTY in the TERMINAL tab (`mc_term_*` in `native/mc_sys.cpp`).
+     `mc_term_stop` must call `ClosePseudoConsole` BEFORE joining the reader thread.
+     Output is ANSI-stripped by `strip_ansi()` in `src/core/util.mojo`.
+   - Themes: Dark, Light, Midnight, Nord, Solar + custom accent (settings `accent=`).
+   - Crash recovery: `session.lock` + `recovery/buf-N.txt` + `meta.txt`; autosave
+     every ~3 s; on start, a surviving lock triggers `_recover_after_crash()`.
+6. **Terminal is minimal** — single-line input, no arrow-key history, no resize.
+7. **Settings dialog** has no full custom palette editor; accent colour only.
 8. **Diagnostics path normalization** (`_norm_path`) prefixes cwd for relative paths; verify with
    paths that contain spaces.
 9. `src/ai`, `src/git`, `src/debugger`, `src/profiler`, `src/plugins`, `src/terminal`,

@@ -33,13 +33,23 @@ Not yet in v0.1:
   scrollbar at 149,149,149. Options: a Scintilla build with dark mode, or hide the native
   scrollbars and draw our own.
 
-## v0.2 — Workspace
+## v0.2 — Workspace (done)
 
-- Start screen: recent projects, templates, clone Git repo, SDK setup
-- Integrated terminal (ConPTY) — placeholder tab only today
-- Global search across the project
-- Custom color schemes, more themes
-- Crash-safe session recovery
+- Welcome window (separate window, PyCharm-style): New File, Open File, Open Folder,
+  Clone Git Repository, Configure Mojo SDK, recent projects, project templates
+  (Hello World, Benchmark, Package)
+- Integrated terminal (ConPTY) in the TERMINAL panel tab: cmd.exe in the project
+  root, output view with ANSI stripping, single input line
+- Global search across the project (Ctrl+Shift+F): SEARCH tab, case toggle,
+  click a result to open the file at that line and column
+- Themes: Dark, Light, Midnight, Nord, Solar; custom accent colour (RRGGBB)
+- Crash-safe session recovery: unsaved buffers snapshotted every ~3 s, restored
+  on the next start after a crash (lock file + recovery/ folder)
+
+Known limits in v0.2:
+- Terminal input is a single line (no arrow-key history, no resize yet)
+- Git clone runs `git clone` into the last project folder; progress is shown in
+  the clone dialog, the output panel is not used
 
 ## v0.3 — Code Intelligence
 
