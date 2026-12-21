@@ -89,6 +89,10 @@ comptime A_DLG_FIELD_SDK = 90
 comptime A_DLG_FIELD_FONT = 91
 comptime A_DLG_ABOUT_CLOSE = 92
 comptime A_DLG_FONT_RESET = 93
+comptime A_DLG_THEME_NEXT = 94
+comptime A_DLG_ACCENT_FIELD = 95
+comptime A_DLG_ACCENT_APPLY = 96
+comptime A_DLG_ACCENT_RESET = 97
 
 comptime A_DRAG_SIDEBAR = 100
 comptime A_DRAG_PANEL = 101

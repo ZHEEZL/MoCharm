@@ -20,6 +20,7 @@ struct Settings(Movable, Copyable, ImplicitlyCopyable):
     var window_w: Int
     var window_h: Int
     var recent: String  # recent project folders, one per line, most recent first
+    var accent: String  # custom accent colour "RRGGBB", empty = theme default
 
 
 def default_settings() -> Settings:
@@ -36,6 +37,7 @@ def default_settings() -> Settings:
         window_w=0,
         window_h=0,
         recent="",
+        accent="",
     )
 
 
@@ -98,6 +100,8 @@ def load_settings() -> Settings:
             s.window_h = _to_int(val)
         elif key == "recent":
             s.recent = val
+        elif key == "accent":
+            s.accent = val
     return s
 
 
@@ -149,6 +153,7 @@ def save_settings(s: Settings) -> None:
     out += "window_w=" + String(s.window_w) + "\n"
     out += "window_h=" + String(s.window_h) + "\n"
     out += "recent=" + s.recent + "\n"
+    out += "accent=" + s.accent + "\n"
     _ = host.fs_write(settings_file(), out)
 
 

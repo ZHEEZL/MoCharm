@@ -123,7 +123,195 @@ def light_theme() -> Theme:
     )
 
 
+def midnight_theme() -> Theme:
+    # Deep blue dark theme.
+    return Theme(
+        name="moJoJo Midnight",
+        is_dark=True,
+        bg=0xFF0F1420,
+        panel=0xFF0C101A,
+        panel_alt=0xFF121826,
+        surface=0xFF1A2233,
+        active=0xFF243049,
+        hover=0xFF1E2839,
+        border=0xFF2B3850,
+        border_soft=0xFF1C2536,
+        text=0xFFD6DEEB,
+        text_soft=0xFF8E9BB3,
+        text_dim=0xFF5F6C84,
+        accent=0xFF5AA9FF,
+        accent_fg=0xFF0B1018,
+        accent_tint=0xFF1B2C44,
+        success=0xFF6FD08C,
+        warning=0xFFE8C170,
+        error=0xFFF2707A,
+        editor_bg=0xFF121826,
+        editor_fg=0xFFD6DEEB,
+        gutter_bg=0xFF0E1420,
+        gutter_fg=0xFF55627A,
+        cur_line=0xFF1A2233,
+        select_bg=0xFF2C3F5E,
+        caret=0xFF5AA9FF,
+        syn_keyword=0xFFC792EA,
+        syn_type=0xFFFFCB6B,
+        syn_string=0xFFA5D6A7,
+        syn_comment=0xFF5F6C84,
+        syn_number=0xFFF78C6C,
+        syn_func=0xFF82AAFF,
+        syn_decorator=0xFFFFCB6B,
+        syn_operator=0xFF89DDFF,
+        syn_self=0xFFF07178,
+    )
+
+
+def nord_theme() -> Theme:
+    # Cool grey-blue dark theme (Nord palette).
+    return Theme(
+        name="moJoJo Nord",
+        is_dark=True,
+        bg=0xFF2E3440,
+        panel=0xFF2B303B,
+        panel_alt=0xFF333A47,
+        surface=0xFF3B4252,
+        active=0xFF434C5E,
+        hover=0xFF3D4556,
+        border=0xFF4C566A,
+        border_soft=0xFF3A4252,
+        text=0xFFECEFF4,
+        text_soft=0xFFB8C0CE,
+        text_dim=0xFF7B8698,
+        accent=0xFF88C0D0,
+        accent_fg=0xFF2E3440,
+        accent_tint=0xFF3B4C57,
+        success=0xFFA3BE8C,
+        warning=0xFFEBCB8B,
+        error=0xFFBF616A,
+        editor_bg=0xFF2E3440,
+        editor_fg=0xFFECEFF4,
+        gutter_bg=0xFF2B303B,
+        gutter_fg=0xFF616E88,
+        cur_line=0xFF3B4252,
+        select_bg=0xFF4C566A,
+        caret=0xFF88C0D0,
+        syn_keyword=0xFF81A1C1,
+        syn_type=0xFF8FBCBB,
+        syn_string=0xFFA3BE8C,
+        syn_comment=0xFF616E88,
+        syn_number=0xFFB48EAD,
+        syn_func=0xFF88C0D0,
+        syn_decorator=0xFFEBCB8B,
+        syn_operator=0xFF81A1C1,
+        syn_self=0xFFBF616A,
+    )
+
+
+def solar_theme() -> Theme:
+    # Warm light theme (Solarized Light palette).
+    return Theme(
+        name="moJoJo Solar",
+        is_dark=False,
+        bg=0xFFFDF6E3,
+        panel=0xFFF5EFDC,
+        panel_alt=0xFFFAF3E0,
+        surface=0xFFEEE8D5,
+        active=0xFFE4DEC9,
+        hover=0xFFE9E3CF,
+        border=0xFFD3CDB8,
+        border_soft=0xFFE6E0CC,
+        text=0xFF073642,
+        text_soft=0xFF586E75,
+        text_dim=0xFF93A1A1,
+        accent=0xFFCB4B16,
+        accent_fg=0xFFFFFFFF,
+        accent_tint=0xFFF6DFD0,
+        success=0xFF859900,
+        warning=0xFFB58900,
+        error=0xFFDC322F,
+        editor_bg=0xFFFDF6E3,
+        editor_fg=0xFF073642,
+        gutter_bg=0xFFF5EFDC,
+        gutter_fg=0xFF93A1A1,
+        cur_line=0xFFF2ECDA,
+        select_bg=0xFFE0DBC8,
+        caret=0xFFCB4B16,
+        syn_keyword=0xFF859900,
+        syn_type=0xFFB58900,
+        syn_string=0xFF2AA198,
+        syn_comment=0xFF93A1A1,
+        syn_number=0xFFD33682,
+        syn_func=0xFF268BD2,
+        syn_decorator=0xFFCB4B16,
+        syn_operator=0xFF6C71C4,
+        syn_self=0xFFDC322F,
+    )
+
+
+def theme_count() -> Int:
+    return 5
+
+
+def theme_name(kind: Int) -> String:
+    if kind == 1:
+        return "Light"
+    if kind == 2:
+        return "Midnight"
+    if kind == 3:
+        return "Nord"
+    if kind == 4:
+        return "Solar"
+    return "Dark"
+
+
+def _hex_val(c: Int) -> Int:
+    if c >= 48 and c <= 57:
+        return c - 48
+    if c >= 65 and c <= 70:
+        return c - 55
+    if c >= 97 and c <= 102:
+        return c - 87
+    return -1
+
+
+def parse_hex_color(s: String) -> UInt32:
+    # Parses "RRGGBB" (or "#RRGGBB") into 0xFFRRGGBB; returns 0 when invalid.
+    var n = s.byte_length()
+    var start = 0
+    if n > 0 and Int(s.unsafe_ptr()[0]) == 35:
+        start = 1
+    if n - start != 6:
+        return 0
+    var v = 0
+    for k in range(start, n):
+        var d = _hex_val(Int(s.unsafe_ptr()[k]))
+        if d < 0:
+            return 0
+        v = (v << 4) | d
+    return 0xFF000000 | UInt32(v)
+
+
+def apply_accent(th: Theme, hex: String) -> Theme:
+    # Override accent, caret and the accent tint from a user colour.
+    var t = th.copy()
+    var c = parse_hex_color(hex)
+    if c == 0:
+        return t
+    t.accent = c
+    t.caret = c
+    # Tint = accent blended ~22% into the background.
+    var r = (Int((c >> 16) & 0xFF) * 22 + Int((t.bg >> 16) & 0xFF) * 78) // 100
+    var g = (Int((c >> 8) & 0xFF) * 22 + Int((t.bg >> 8) & 0xFF) * 78) // 100
+    var b = (Int(c & 0xFF) * 22 + Int(t.bg & 0xFF) * 78) // 100
+    t.accent_tint = 0xFF000000 | UInt32((r << 16) | (g << 8) | b)
+    return t
+
+
 def make_theme(kind: Int) -> Theme:
     if kind == THEME_LIGHT:
         return light_theme()
+    if kind == 2:
+        return midnight_theme()
+    if kind == 3:
+        return nord_theme()
+    if kind == 4:
+        return solar_theme()
     return dark_theme()

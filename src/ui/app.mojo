@@ -2,7 +2,7 @@
 
 from std.collections import List
 from src.platform import host
-from src.ui.theme import Theme, make_theme
+from src.ui.theme import Theme, make_theme, apply_accent, parse_hex_color, theme_count, theme_name
 from src.ui.model import (
     MB_H,
     TB_H,
@@ -68,6 +68,10 @@ from src.ui.model import (
     A_DLG_CLOSE,
     A_DLG_THEME_DARK,
     A_DLG_THEME_LIGHT,
+    A_DLG_THEME_NEXT,
+    A_DLG_ACCENT_FIELD,
+    A_DLG_ACCENT_APPLY,
+    A_DLG_ACCENT_RESET,
     A_DLG_FONT_MINUS,
     A_DLG_FONT_PLUS,
     A_DLG_BROWSE_SDK,
@@ -274,6 +278,7 @@ struct App(Movable):
     var field_focus: Int
     var edit_sdk: String
     var edit_font: String
+    var edit_accent: String
     var quit_requested: Bool
     var frame_no: Int
     var sci_x: Int
@@ -342,6 +347,8 @@ struct App(Movable):
     def __init__(out self, st: Settings, sdk: Sdk):
         self.settings = st.copy()
         self.theme = make_theme(st.theme)
+        if st.accent.byte_length() > 0:
+            self.theme = apply_accent(self.theme, st.accent)
         self.sdk = sdk.copy()
         self.project = Project("", List[String](), List[TreeRow]())
         self.tabs = List[Tab]()
@@ -383,6 +390,7 @@ struct App(Movable):
         self.field_focus = 0
         self.edit_sdk = ""
         self.edit_font = ""
+        self.edit_accent = ""
         self.quit_requested = False
         self.frame_no = 0
         self.sci_x = -1
@@ -521,6 +529,8 @@ struct App(Movable):
 
     def _apply_theme(mut self) -> None:
         self.theme = make_theme(self.settings.theme)
+        if self.settings.accent.byte_length() > 0:
+            self.theme = apply_accent(self.theme, self.settings.accent)
         host.set_dark_title(self.theme.is_dark)
         self.reconfigure_editor()
 
@@ -1248,11 +1258,12 @@ struct App(Movable):
             host.popup_hide()
         self.edit_sdk = self.settings.sdk_path
         self.edit_font = self.settings.editor_font
+        self.edit_accent = self.settings.accent
         self.field_focus = 0
         self.popup_hot = -1
         self.popup_kind = POPUP_SETTINGS
         self.popup_w = 480
-        self.popup_h = 440
+        self.popup_h = 480
         self.popup_x = max(0, (self.w - self.popup_w) // 2)
         self.popup_y = max(0, (self.h - self.popup_h) // 2)
         host.focus_main()
@@ -1284,6 +1295,13 @@ struct App(Movable):
         if f.byte_length() > 0 and f != self.settings.editor_font:
             self.settings.editor_font = f
             changed = True
+        var acc = str_strip(self.edit_accent)
+        if acc != self.settings.accent:
+            # Accept "RRGGBB" or "#RRGGBB"; an invalid value is ignored.
+            if acc.byte_length() == 0 or parse_hex_color(acc) != 0:
+                self.settings.accent = acc
+                self._apply_theme()
+                changed = True
         if changed:
             self.sdk = detect_sdk(self.settings.sdk_path)
             self.reconfigure_editor()
@@ -1620,6 +1638,37 @@ struct App(Movable):
                 save_settings(self.settings)
             self.draw_popup()
             self.dirty = True
+        elif action == A_DLG_THEME_NEXT:
+            if arg >= 0 and arg < theme_count() and self.settings.theme != arg:
+                self.settings.theme = arg
+                self._apply_theme()
+                save_settings(self.settings)
+                self.status_msg = "Theme: " + theme_name(arg)
+            self.draw_popup()
+            self.dirty = True
+        elif action == A_DLG_ACCENT_FIELD:
+            self.field_focus = 3
+            self.dirty = True
+            self.draw_popup()
+        elif action == A_DLG_ACCENT_APPLY:
+            var acc = str_strip(self.edit_accent)
+            if acc.byte_length() == 0 or parse_hex_color(acc) != 0:
+                self.settings.accent = acc
+                self._apply_theme()
+                save_settings(self.settings)
+                self.status_msg = "Accent colour applied"
+            else:
+                self.status_msg = "Accent must be RRGGBB hex"
+            self.dirty = True
+            self.draw_popup()
+        elif action == A_DLG_ACCENT_RESET:
+            self.edit_accent = ""
+            self.settings.accent = ""
+            self._apply_theme()
+            save_settings(self.settings)
+            self.status_msg = "Accent colour reset"
+            self.dirty = True
+            self.draw_popup()
         elif action == A_DLG_FONT_MINUS:
             self._change_font(-1)
         elif action == A_DLG_FONT_PLUS:
@@ -2112,9 +2161,9 @@ struct App(Movable):
             self.draw_popup()
         elif vk == host.VK_TAB:
             if (mods & host.MOD_SHIFT) != 0:
-                self.field_focus = (self.field_focus + 2) % 3
+                self.field_focus = (self.field_focus + 3) % 4
             else:
-                self.field_focus = (self.field_focus + 1) % 3
+                self.field_focus = (self.field_focus + 1) % 4
             self.dirty = True
             self.draw_popup()
         elif vk == host.VK_BACK:
@@ -2124,6 +2173,10 @@ struct App(Movable):
                 self.draw_popup()
             elif self.field_focus == 2:
                 self.edit_font = utf8_pop(self.edit_font)
+                self.dirty = True
+                self.draw_popup()
+            elif self.field_focus == 3:
+                self.edit_accent = utf8_pop(self.edit_accent)
                 self.dirty = True
                 self.draw_popup()
 
@@ -2157,8 +2210,10 @@ struct App(Movable):
             if cp >= 32 and cp != 127:
                 if self.field_focus == 1:
                     self.edit_sdk = utf8_append(self.edit_sdk, cp)
-                else:
+                elif self.field_focus == 2:
                     self.edit_font = utf8_append(self.edit_font, cp)
+                else:
+                    self.edit_accent = utf8_append(self.edit_accent, cp)
                 self.dirty = True
                 self.draw_popup()
         elif self.popup_kind == 0 and self.find_open and self.find_focus != 0:
@@ -3392,29 +3447,38 @@ struct App(Movable):
         self.popup_hits.append(Hit(pw - 40, 15, 26, 26, A_DLG_CLOSE, 0))
 
         self._section(c, "APPEARANCE", 24, 52, pw - 48)
-        # theme row
+        # theme row: Dark, Light, Midnight, Nord, Solar (5 buttons, 84 px each)
         c.text("Theme", 24, 72, 110, 28, 12.5, 400, th.text_soft, LEFT | VCENTER)
-        self._pbtn(c, 150, 72, 72, 28, A_DLG_THEME_DARK, 0, "Dark", 0, self.settings.theme == 0)
-        self._pbtn(c, 228, 72, 72, 28, A_DLG_THEME_LIGHT, 0, "Light", 0, self.settings.theme == 1)
+        var tx = 150
+        for ti in range(theme_count()):
+            self._pbtn(c, tx, 72, 62, 28, A_DLG_THEME_NEXT, ti, theme_name(ti), 0, self.settings.theme == ti)
+            tx += 66
+        # custom accent colour row
+        c.text("Accent", 24, 110, 110, 28, 12.5, 400, th.text_soft, LEFT | VCENTER)
+        self._field(c, 150, 110, 110, 28, A_DLG_ACCENT_FIELD, self.edit_accent.copy(), self.field_focus == 3, 3)
+        c.rect(268, 114, 20, 20, th.accent, 4)
+        c.outline(268, 114, 20, 20, th.border, 4)
+        self._pbtn(c, 296, 110, 62, 28, A_DLG_ACCENT_APPLY, 0, "Apply", 0, False)
+        self._pbtn(c, 362, 110, 62, 28, A_DLG_ACCENT_RESET, 0, "Reset", 0, False)
         # editor font row
-        c.text("Editor font", 24, 110, 118, 28, 12.5, 400, th.text_soft, LEFT | VCENTER)
-        self._field(c, 150, 110, 198, 28, A_DLG_FIELD_FONT, self.edit_font.copy(), True, 2)
-        self._pbtn(c, 356, 110, 100, 28, A_DLG_FONT_RESET, 0, "Default", 0, False)
+        c.text("Editor font", 24, 148, 118, 28, 12.5, 400, th.text_soft, LEFT | VCENTER)
+        self._field(c, 150, 148, 198, 28, A_DLG_FIELD_FONT, self.edit_font.copy(), True, 2)
+        self._pbtn(c, 356, 148, 100, 28, A_DLG_FONT_RESET, 0, "Default", 0, False)
         # font size row
-        c.text("Font size", 24, 148, 118, 28, 12.5, 400, th.text_soft, LEFT | VCENTER)
-        self._pbtn(c, 150, 148, 28, 28, A_DLG_FONT_MINUS, 0, "-", 0, False)
+        c.text("Font size", 24, 186, 118, 28, 12.5, 400, th.text_soft, LEFT | VCENTER)
+        self._pbtn(c, 150, 186, 28, 28, A_DLG_FONT_MINUS, 0, "-", 0, False)
         var fs_txt = String(self.settings.font_size) + " px"
-        c.text(fs_txt, 180, 148, 56, 28, 13.0, 600, th.text, CENTER | VCENTER)
-        self._pbtn(c, 238, 148, 28, 28, A_DLG_FONT_PLUS, 0, "+", 0, False)
-        c.line(24, 192, pw - 24, 192, th.border_soft)
-        self._section(c, "BUILD", 24, 200, pw - 48)
-        c.text("Configuration", 24, 218, 118, 28, 12.5, 400, th.text_soft, LEFT | VCENTER)
-        self._pbtn(c, 150, 218, 72, 28, A_DLG_CONFIG_DEBUG, 0, "Debug", 0, self.settings.config == 0)
-        self._pbtn(c, 228, 218, 78, 28, A_DLG_CONFIG_RELEASE, 0, "Release", 0, self.settings.config == 1)
-        c.line(24, 260, pw - 24, 260, th.border_soft)
-        self._section(c, "MOJO SDK", 24, 268, pw - 48)
-        self._field(c, 24, 288, 340, 30, A_DLG_FIELD_SDK, self.edit_sdk.copy(), True, 1)
-        self._pbtn(c, 372, 288, 84, 30, A_DLG_BROWSE_SDK, 0, "Browse...", 0, False)
+        c.text(fs_txt, 180, 186, 56, 28, 13.0, 600, th.text, CENTER | VCENTER)
+        self._pbtn(c, 238, 186, 28, 28, A_DLG_FONT_PLUS, 0, "+", 0, False)
+        c.line(24, 228, pw - 24, 228, th.border_soft)
+        self._section(c, "BUILD", 24, 236, pw - 48)
+        c.text("Configuration", 24, 254, 118, 28, 12.5, 400, th.text_soft, LEFT | VCENTER)
+        self._pbtn(c, 150, 254, 72, 28, A_DLG_CONFIG_DEBUG, 0, "Debug", 0, self.settings.config == 0)
+        self._pbtn(c, 228, 254, 78, 28, A_DLG_CONFIG_RELEASE, 0, "Release", 0, self.settings.config == 1)
+        c.line(24, 296, pw - 24, 296, th.border_soft)
+        self._section(c, "MOJO SDK", 24, 304, pw - 48)
+        self._field(c, 24, 324, 340, 30, A_DLG_FIELD_SDK, self.edit_sdk.copy(), True, 1)
+        self._pbtn(c, 372, 324, 84, 30, A_DLG_BROWSE_SDK, 0, "Browse...", 0, False)
         # status line
         var sdk_ok = self.sdk.found
         var status = "Mojo SDK not found. Set the path to mojo.cmd or use Auto-detect."
@@ -3426,9 +3490,9 @@ struct App(Movable):
             else:
                 status = "Found " + self.sdk.mojo_cmd + " (runtime DLLs missing)"
                 sc = th.warning
-        c.circle(28, 342, 3, sc)
-        c.text(status, 38, 330, pw - 160, 24, 11.0, 400, sc, LEFT | VCENTER | ELLIPSIS)
-        self._pbtn(c, 396, 330, 60, 24, A_DLG_AUTODETECT, 0, "Auto", 0, False)
+        c.circle(28, 378, 3, sc)
+        c.text(status, 38, 366, pw - 160, 24, 11.0, 400, sc, LEFT | VCENTER | ELLIPSIS)
+        self._pbtn(c, 396, 366, 60, 24, A_DLG_AUTODETECT, 0, "Auto", 0, False)
         c.line(24, ph - 52, pw - 24, ph - 52, th.border_soft)
         self._pbtn(c, 268, ph - 44, 96, 30, A_DLG_APPLY, 0, "Apply", 1, False)
         self._pbtn(c, 372, ph - 44, 84, 30, A_DLG_CLOSE, 0, "Close", 0, False)
