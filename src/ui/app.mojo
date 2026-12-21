@@ -115,7 +115,7 @@ from src.graphics.canvas import (
 )
 from src.ui import icons
 from src.editor import scintilla
-from src.editor.lexer import lex
+from src.editor.lexer import lex, compute_fold_levels
 from src.core.paths import dir_name, file_name, join, stem, ext_lower, path_eq
 from src.core.util import (
     split_lines,
@@ -367,6 +367,9 @@ struct App(Movable):
             return
         var txt = scintilla.get_text()
         scintilla.apply_lex(lex(txt))
+        var folds = compute_fold_levels(txt)
+        scintilla.set_fold_levels(folds[0], folds[1], len(folds[0]))
+        self._update_braces()
 
     def reconfigure_editor(mut self) -> None:
         var scale = host.get_dpi_scale()
@@ -390,6 +393,31 @@ struct App(Movable):
             self.dirty = True
             if self.popup_kind == POPUP_SETTINGS:
                 self.draw_popup()
+
+    def _update_braces(self) -> None:
+        # Highlight the bracket pair at the caret, or mark it red when unmatched.
+        var pos = scintilla.get_pos()
+        var n = Int(host.sci_send(2006, 0, 0))  # SCI_GETLENGTH
+        if n <= 0:
+            return
+        var ch = scintilla.char_at(pos)
+        if ch == 40 or ch == 41 or ch == 91 or ch == 93 or ch == 123 or ch == 125:
+            var m = scintilla.brace_match(pos)
+            if m >= 0:
+                scintilla.brace_highlight(pos)
+                scintilla.brace_highlight(m)
+            else:
+                scintilla.brace_bad_light(pos)
+            return
+        if pos > 0:
+            var prev = scintilla.char_at(pos - 1)
+            if prev == 40 or prev == 41 or prev == 91 or prev == 93 or prev == 123 or prev == 125:
+                var m2 = scintilla.brace_match(pos - 1)
+                if m2 >= 0:
+                    scintilla.brace_highlight(pos - 1)
+                    scintilla.brace_highlight(m2)
+                else:
+                    scintilla.brace_bad_light(pos - 1)
 
     # ------------------------------------------------------------ find/replace
 

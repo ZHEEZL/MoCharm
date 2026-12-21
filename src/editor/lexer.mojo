@@ -6,7 +6,7 @@ Style ids (mapped to colors by src/editor/scintilla.mojo):
 """
 
 from std.collections import List
-from src.core.util import substr
+from src.core.util import substr, split_lines
 
 comptime ST_DEFAULT = 0
 comptime ST_KEYWORD = 1
@@ -26,6 +26,62 @@ struct LexResult(Movable, Copyable):
     var lengths: List[Int32]
     var styles: List[Int32]
     var line_count: Int
+
+
+comptime FOLD_BASE = 0x400
+comptime FOLD_HEADER = 0x2000
+
+
+def _indent_of(line: String) -> Int:
+    var n = line.byte_length()
+    var i = 0
+    var col = 0
+    while i < n:
+        var c = Int(line.unsafe_ptr()[i])
+        if c == 32:
+            col += 1
+        elif c == 9:
+            col += 4
+        else:
+            break
+        i += 1
+    return col
+
+
+def compute_fold_levels(text: String) -> Tuple[List[Int32], List[Int32]]:
+    # Indentation-based folding: a line opens a block when the next non-blank
+    # line is indented deeper. The block header gets SC_FOLDLEVELHEADERFLAG.
+    var lines = split_lines(text)
+    var n = len(lines)
+    var nums = List[Int32]()
+    var levels = List[Int32]()
+    var indents = List[Int32]()
+    var blank = List[Bool]()
+    for k in range(n):
+        var ln = lines[k]
+        if ln.byte_length() > 0 and Int(ln.unsafe_ptr()[ln.byte_length() - 1]) == 13:
+            ln = substr(ln, 0, ln.byte_length() - 1)
+        var ind = _indent_of(ln)
+        indents.append(Int32(ind))
+        blank.append(ind >= ln.byte_length())
+    # stack of indents of the currently open blocks
+    var stack = List[Int32]()
+    for k in range(n):
+        var v = FOLD_BASE + len(stack)
+        if not blank[k]:
+            var ind = Int(indents[k])
+            while len(stack) > 0 and Int(stack[len(stack) - 1]) >= ind:
+                _ = stack.pop()
+            v = FOLD_BASE + len(stack)
+            var m = k + 1
+            while m < n and blank[m]:
+                m += 1
+            if m < n and Int(indents[m]) > ind:
+                v = v | FOLD_HEADER
+                stack.append(Int32(ind))
+        nums.append(Int32(k))
+        levels.append(Int32(v))
+    return (nums^, levels^)
 
 
 def _add(

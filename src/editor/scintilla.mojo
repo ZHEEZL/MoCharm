@@ -47,8 +47,67 @@ comptime SCI_GETFIRSTVISIBLELINE = 2152
 comptime SCI_SETFIRSTVISIBLELINE = 2613
 comptime SCI_SETLINENUMBERS = 2284
 
+# folding / braces / multiple selection / line endings
+comptime SCI_SETFOLDLEVEL = 2222
+comptime SCI_SETFOLDFLAGS = 2233
+comptime SCI_TOGGLEFOLD = 2231
+comptime SCI_GETFOLDLEVEL = 2223
+comptime SCI_SETMARGINMASKN = 2244
+comptime SCI_SETMARGINSENSITIVEN = 2246
+comptime SCI_SETMARGINBACKN = 2250
+comptime SCI_SETFOLDMARGINCOLOUR = 2298
+comptime SCI_SETFOLDMARGINHICOLOUR = 2299
+comptime SCI_MARKERDEFINE = 2040
+comptime SCI_MARKERSETFORE = 2041
+comptime SCI_MARKERSETBACK = 2042
+comptime SCI_MARKERENABLE = 2373
+comptime SCI_BRACEHIGHLIGHT = 2351
+comptime SCI_BRACEBADLIGHT = 2352
+comptime SCI_BRACEMATCH = 2353
+comptime SCI_SETTABINDENTS = 2125
+comptime SCI_SETBACKSPACEUNINDENTS = 2126
+comptime SCI_SETMULTIPLESELECTION = 2563
+comptime SCI_SETADDITIONALSELECTIONTYPING = 2565
+comptime SCI_SETMULTIPASTE = 2614
+comptime SCI_GETEOLMODE = 2030
+comptime SCI_SETEOLMODE = 2031
+comptime SCI_CONVERTEOLS = 2029
+comptime SCI_LINEFROMPOSITION = 2166
+comptime SCI_GETLINEENDPOSITION = 2136
+comptime SCI_GETCURRENTPOS2 = 2008
+comptime SCI_GETCHARAT = 2007
+comptime SCI_INSERTTEXT = 2003
+comptime SCI_SETEMPTYSELECTION = 2556
+comptime SCI_GETSELECTIONSTART = 2141
+comptime SCI_GETSELECTIONEND = 2143
+comptime SCI_SETSEL2 = 2160
+
+comptime SC_MARGIN_SYMBOL = 0
+comptime SC_MARGIN_COLOUR = 6
+comptime SC_MASK_FOLDERS = 0xFE000000
+# Scintilla folding marker numbers (see Scintilla.h SC_MARKNUM_FOLDER*).
+comptime SC_MARKNUM_FOLDEREND = 25
+comptime SC_MARKNUM_FOLDEROPENMID = 26
+comptime SC_MARKNUM_FOLDERMIDTAIL = 27
+comptime SC_MARKNUM_FOLDERTAIL = 28
+comptime SC_MARKNUM_FOLDERSUB = 29
+comptime SC_MARKNUM_FOLDER = 30
+comptime SC_MARKNUM_FOLDEROPEN = 31
+comptime SC_MARK_BOXMINUS = 14
+comptime SC_MARK_BOXPLUS = 12
+comptime SC_MARK_VLINE = 9
+comptime SC_MARK_LCORNER = 10
+comptime SC_MARK_TCORNER = 11
+comptime SC_FOLDLEVELHEADERFLAG = 0x2000
+comptime SC_FOLDLEVELBASE = 0x400
+comptime SC_FOLDFLAG_LINEAFTER_CONTRACTED = 0x10
+comptime SC_FOLDFLAG_LINEAFTER_EXPANDED = 0x08
+
 comptime STYLE_DEFAULT = 32
 comptime STYLE_LINENUMBER = 33
+comptime STYLE_BRACELIGHT = 34
+comptime STYLE_BRACEBAD = 35
+comptime STYLE_FOLDMARGIN = 39
 
 
 def _ref(c: UInt32) -> Int:
@@ -79,14 +138,52 @@ def configure(th: Theme, font: String, size_px: Float32, scale: Float32) -> None
     host.sci_send(SCI_SETMARGINTYPEN, 0, 1)  # SC_MARGIN_NUMBER
     host.sci_send(SCI_SETMARGINWIDTHN, 0, Int(Float32(44) * scale))
     host.sci_send(SCI_SETMARGINWIDTHN, 1, 0)
-    host.sci_send(SCI_SETMARGINWIDTHN, 2, 0)
+    # margin 2: folding symbols. SC_MARGIN_COLOUR (6) is required for
+    # SCI_SETMARGINBACKN to take effect; with SC_MARGIN_SYMBOL the margin keeps
+    # the system 3DFace colour (white on a dark theme).
+    host.sci_send(SCI_SETMARGINTYPEN, 2, SC_MARGIN_COLOUR)
+    host.sci_send(SCI_SETMARGINMASKN, 2, SC_MASK_FOLDERS)
+    host.sci_send(SCI_SETMARGINWIDTHN, 2, Int(Float32(16) * scale))
+    host.sci_send(SCI_SETMARGINSENSITIVEN, 2, 1)
+    host.sci_send(SCI_SETMARGINBACKN, 2, _ref(th.gutter_bg))
+    host.sci_send(SCI_SETFOLDMARGINCOLOUR, 1, _ref(th.gutter_bg))
+    host.sci_send(SCI_SETFOLDMARGINHICOLOUR, 1, _ref(th.gutter_bg))
+    # Folding markers: Scintilla uses fixed marker numbers 25..31 for these.
+    host.sci_send(SCI_MARKERDEFINE, SC_MARKNUM_FOLDER, SC_MARK_BOXPLUS)
+    host.sci_send(SCI_MARKERDEFINE, SC_MARKNUM_FOLDEROPEN, SC_MARK_BOXMINUS)
+    host.sci_send(SCI_MARKERDEFINE, SC_MARKNUM_FOLDERSUB, SC_MARK_VLINE)
+    host.sci_send(SCI_MARKERDEFINE, SC_MARKNUM_FOLDERTAIL, SC_MARK_LCORNER)
+    host.sci_send(SCI_MARKERDEFINE, SC_MARKNUM_FOLDERMIDTAIL, SC_MARK_TCORNER)
+    host.sci_send(SCI_MARKERDEFINE, SC_MARKNUM_FOLDEREND, SC_MARK_BOXPLUS)
+    host.sci_send(SCI_MARKERDEFINE, SC_MARKNUM_FOLDEROPENMID, SC_MARK_BOXMINUS)
+    host.sci_send(SCI_MARKERSETFORE, SC_MARKNUM_FOLDER, _ref(th.gutter_bg))
+    host.sci_send(SCI_MARKERSETBACK, SC_MARKNUM_FOLDER, _ref(th.gutter_fg))
+    host.sci_send(SCI_MARKERSETFORE, SC_MARKNUM_FOLDEROPEN, _ref(th.gutter_bg))
+    host.sci_send(SCI_MARKERSETBACK, SC_MARKNUM_FOLDEROPEN, _ref(th.gutter_fg))
+    host.sci_send(SCI_MARKERSETBACK, SC_MARKNUM_FOLDERSUB, _ref(th.gutter_fg))
+    host.sci_send(SCI_MARKERSETBACK, SC_MARKNUM_FOLDERTAIL, _ref(th.gutter_fg))
+    host.sci_send(SCI_MARKERSETBACK, SC_MARKNUM_FOLDERMIDTAIL, _ref(th.gutter_fg))
+    host.sci_send(SCI_MARKERSETFORE, SC_MARKNUM_FOLDEREND, _ref(th.gutter_bg))
+    host.sci_send(SCI_MARKERSETBACK, SC_MARKNUM_FOLDEREND, _ref(th.gutter_fg))
+    host.sci_send(SCI_MARKERSETFORE, SC_MARKNUM_FOLDEROPENMID, _ref(th.gutter_bg))
+    host.sci_send(SCI_MARKERSETBACK, SC_MARKNUM_FOLDEROPENMID, _ref(th.gutter_fg))
+    host.sci_send(SCI_SETFOLDFLAGS, SC_FOLDFLAG_LINEAFTER_CONTRACTED | SC_FOLDFLAG_LINEAFTER_EXPANDED, 0)
+    # brace highlight styles
+    host.sci_style_set(STYLE_BRACELIGHT, th.accent, th.editor_bg, True, False, False, font, size_px)
+    host.sci_style_set(STYLE_BRACEBAD, th.error, th.editor_bg, True, False, False, font, size_px)
     host.sci_send(SCI_SETTABWIDTH, 4, 0)
     host.sci_send(SCI_SETUSETABS, 0, 0)
+    host.sci_send(SCI_SETTABINDENTS, 1, 0)
+    host.sci_send(SCI_SETBACKSPACEUNINDENTS, 1, 0)
     host.sci_send(SCI_SETWRAPMODE, 0, 0)
     host.sci_send(SCI_SETCARETFORE, _ref(th.caret), 0)
     host.sci_send(SCI_SETSELBACK, 1, _ref(th.select_bg))
     host.sci_send(SCI_SETCARETLINEVISIBLE, 1, 0)
     host.sci_send(SCI_SETCARETLINEBACK, _ref(th.cur_line), 0)
+    # multiple selections: Ctrl+Click adds a cursor, typing goes to all
+    host.sci_send(SCI_SETMULTIPLESELECTION, 1, 0)
+    host.sci_send(SCI_SETADDITIONALSELECTIONTYPING, 1, 0)
+    host.sci_send(SCI_SETMULTIPASTE, 1, 0)
 
 
 def set_text(text: String) -> None:
@@ -176,3 +273,56 @@ def select_all() -> None:
 
 def set_save_marker() -> None:
     _ = host.sci_send(SCI_SETSAVEPOINT, 0, 0)
+
+
+def set_fold_levels(lines: List[Int32], levels: List[Int32], count: Int) -> None:
+    host.sci_set_fold_levels(lines, levels, count)
+
+
+def brace_highlight(pos: Int) -> None:
+    _ = host.sci_send(SCI_BRACEHIGHLIGHT, pos, pos)
+
+
+def brace_bad_light(pos: Int) -> None:
+    _ = host.sci_send(SCI_BRACEBADLIGHT, pos, 0)
+
+
+def brace_match(pos: Int) -> Int:
+    return Int(host.sci_send(SCI_BRACEMATCH, pos, 0))
+
+
+def toggle_fold(line0: Int) -> None:
+    _ = host.sci_send(SCI_TOGGLEFOLD, line0, 0)
+
+
+def get_eol_mode() -> Int:
+    return Int(host.sci_send(SCI_GETEOLMODE, 0, 0))
+
+
+def set_eol_mode(mode: Int) -> None:
+    _ = host.sci_send(SCI_SETEOLMODE, mode, 0)
+
+
+def line_from_position(pos: Int) -> Int:
+    return Int(host.sci_send(SCI_LINEFROMPOSITION, pos, 0))
+
+
+def char_at(pos: Int) -> Int:
+    return Int(host.sci_send(SCI_GETCHARAT, pos, 0))
+
+
+def insert_at_caret(text: String) -> None:
+    # SCI_ADDTEXT inserts at the current position and moves the caret past it.
+    host.sci_add_text(text)
+
+
+def set_sel(start: Int, end: Int) -> None:
+    _ = host.sci_send(SCI_SETSEL, start, end)
+
+
+def get_sel_start() -> Int:
+    return Int(host.sci_send(SCI_GETSELECTIONSTART, 0, 0))
+
+
+def get_sel_end() -> Int:
+    return Int(host.sci_send(SCI_GETSELECTIONEND, 0, 0))
