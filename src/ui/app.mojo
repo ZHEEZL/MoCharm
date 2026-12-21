@@ -272,6 +272,11 @@ struct App(Movable):
     var find_msg: String
     var goto_text: String
     var goto_msg: String
+    var tab_drag_idx: Int
+    var tab_drag_x: Int
+    var tab_drag_active: Bool
+    var tab_drag_tw: Int
+    var tab_drag_ed_x: Int
 
     def __init__(out self, st: Settings, sdk: Sdk):
         self.settings = st.copy()
@@ -339,6 +344,11 @@ struct App(Movable):
         self.find_msg = ""
         self.goto_text = ""
         self.goto_msg = ""
+        self.tab_drag_idx = -1
+        self.tab_drag_x = 0
+        self.tab_drag_active = False
+        self.tab_drag_tw = 190
+        self.tab_drag_ed_x = 0
 
     # ------------------------------------------------------------------ state
 
@@ -1515,6 +1525,52 @@ struct App(Movable):
         else:
             host.set_cursor(host.CURSOR_HAND)
 
+    def _tab_drag_begin(mut self, x: Int, idx: Int) -> None:
+        self.tab_drag_idx = idx
+        self.tab_drag_x = x
+        self.tab_drag_active = True
+
+    def _tab_drag_move(mut self) -> None:
+        if not self.tab_drag_active or self.tab_drag_idx < 0:
+            return
+        var nt = len(self.tabs)
+        if nt < 2:
+            return
+        var dx = self.mx - self.tab_drag_x
+        var tw = max(1, self.tab_drag_tw)
+        var shift = dx // tw
+        if shift == 0:
+            return
+        var target = clamp_int(self.tab_drag_idx + shift, 0, nt - 1)
+        if target == self.tab_drag_idx:
+            return
+        # Move the dragged tab to the target slot, keeping the active tab active.
+        var moving = self.tabs[self.tab_drag_idx].copy()
+        var rest = List[Tab]()
+        for k in range(nt):
+            if k != self.tab_drag_idx:
+                rest.append(self.tabs[k].copy())
+        var out = List[Tab]()
+        for k in range(nt):
+            if k == target:
+                out.append(moving)
+            elif k < target:
+                out.append(rest[k].copy())
+            else:
+                out.append(rest[k - 1].copy())
+        self.tabs = out^
+        var act = self.active
+        if act == self.tab_drag_idx:
+            act = target
+        elif self.tab_drag_idx < target and act > self.tab_drag_idx and act <= target:
+            act -= 1
+        elif self.tab_drag_idx > target and act >= target and act < self.tab_drag_idx:
+            act += 1
+        self.active = act
+        self.tab_drag_idx = target
+        self.tab_drag_x = self.mx
+        self.dirty = True
+
     def _drag_move(mut self) -> None:
         if self.drag == 1:
             var nw = self.drag_val + (self.mx - self.drag_x)
@@ -1554,6 +1610,10 @@ struct App(Movable):
             self.drag = 2
             self.drag_y = y
             self.drag_val = self.panel_h_cur
+            return
+        if h.action == A_TAB:
+            self._tab_drag_begin(x, h.arg)
+            self._dispatch(h.action, h.arg)
             return
         if h.action != A_NONE:
             self._dispatch(h.action, h.arg)
@@ -1822,6 +1882,8 @@ struct App(Movable):
                 self.my = Int(ev[2])
                 if self.drag != 0:
                     self._drag_move()
+                elif self.tab_drag_active:
+                    self._tab_drag_move()
                 else:
                     var idx = find_hit(self.hits, self.mx, self.my)
                     if idx != self.hot:
@@ -1836,6 +1898,10 @@ struct App(Movable):
         elif t == host.EV_MOUSE_UP:
             if self.drag != 0:
                 self.drag = 0
+                self.dirty = True
+            if self.tab_drag_active:
+                self.tab_drag_active = False
+                self.tab_drag_idx = -1
                 self.dirty = True
         elif t == host.EV_MOUSE_LEAVE:
             if self.hot >= 0:
@@ -2422,6 +2488,8 @@ struct App(Movable):
                 tw = min(190, max(110, ed_w // nt))
             if tw > ed_w:
                 tw = ed_w
+            self.tab_drag_tw = tw
+            self.tab_drag_ed_x = ed_x
             c.clip(ed_x, tabbar_y, ed_w, TABBAR_H)
             for i in range(nt):
                 var tx = ed_x + i * tw
@@ -2430,7 +2498,10 @@ struct App(Movable):
                 var tab = self.tabs[i].copy()
                 var is_act = i == self.active
                 var t_hov = self.hot >= 0 and self.mx >= tx and self.mx < tx + tw and self.my >= tabbar_y and self.my < tabbar_y + TABBAR_H
-                if is_act:
+                if self.tab_drag_active and self.tab_drag_idx == i:
+                    c.rect(tx, tabbar_y, tw, TABBAR_H, th.active, 0)
+                    c.rect(tx, tabbar_y, tw, 2, th.accent, 0)
+                elif is_act:
                     c.rect(tx, tabbar_y, tw, TABBAR_H, th.editor_bg, 0)
                     c.rect(tx, tabbar_y, tw, 2, th.accent, 0)
                 elif t_hov:
