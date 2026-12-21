@@ -103,8 +103,13 @@ def _doc_after(lines: List[String], idx: Int) -> String:
 
 
 def index_file(path: String) -> List[Symbol]:
-    var out = List[Symbol]()
     var text = host.fs_read(path)
+    return index_text(text, path)
+
+
+def index_text(text: String, path: String) -> List[Symbol]:
+    # Index declarations in an in-memory buffer (unsaved edits included).
+    var out = List[Symbol]()
     if text.byte_length() == 0:
         return out^
     var lines = split_lines(text)
@@ -141,11 +146,19 @@ def index_file(path: String) -> List[Symbol]:
         if name.byte_length() == 0:
             continue
         var sig = t
+        # Cut at the last ':' outside parentheses/brackets (the one that ends
+        # the signature); colons inside parameter lists are part of it.
         var colon = -1
+        var depth = 0
         for j in range(sig.byte_length()):
-            if Int(sig.unsafe_ptr()[j]) == 58:
+            var cj = Int(sig.unsafe_ptr()[j])
+            if cj == 40 or cj == 91 or cj == 123:
+                depth += 1
+            elif cj == 41 or cj == 93 or cj == 125:
+                if depth > 0:
+                    depth -= 1
+            elif cj == 58 and depth == 0:
                 colon = j
-                break
         if colon > 0:
             sig = str_strip(substr(sig, 0, colon))
         out.append(Symbol(name, kind, path, k + 1, sig, _doc_after(lines, k)))

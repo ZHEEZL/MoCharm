@@ -131,6 +131,7 @@ from src.ui.model import (
     POPUP_COMPLETE,
     POPUP_HOVER,
     POPUP_RENAME,
+    POPUP_SIG,
     Tab,
     Hit,
     PopupItem,
@@ -184,7 +185,7 @@ from src.settings.settings import (
 )
 from src.workspace.project import Project, TreeRow
 from src.workspace.search import Match, search_project, find_usages, rename_in_project
-from src.language.index import Symbol, index_project, index_file, find_symbol, completions, word_at
+from src.language.index import Symbol, index_project, index_file, index_text, find_symbol, completions, word_at
 from src.language.format import format_mojo
 from src.compiler.sdk import Sdk, detect_sdk
 from src.compiler.runner import (
@@ -340,6 +341,8 @@ struct App(Movable):
     var complete_start: Int
     var hover_sym: Symbol
     var hover_on: Bool
+    var sig_sym: Symbol
+    var sig_arg: Int
     var autoclose_busy: Bool
     var split_on: Bool
     var split_x: Int
@@ -463,6 +466,8 @@ struct App(Movable):
         self.complete_start = 0
         self.hover_sym = Symbol("", 0, "", 0, "", "")
         self.hover_on = False
+        self.sig_sym = Symbol("", 0, "", 0, "", "")
+        self.sig_arg = 0
         self.autoclose_busy = False
         self.split_on = False
         self.split_x = -1
@@ -930,6 +935,101 @@ struct App(Movable):
         self._update_title()
         self.status_msg = "Formatted " + self.tabs[self.active].name
         self.dirty = True
+
+    def _sig_arg_index(self, text: String, pos: Int) -> Int:
+        # Number of top-level commas between the enclosing '(' and `pos`.
+        var depth = 0
+        var commas = 0
+        var i = pos - 1
+        while i >= 0:
+            var c = Int(text.unsafe_ptr()[i])
+            if c == 41:
+                depth += 1
+            elif c == 40:
+                if depth == 0:
+                    break
+                depth -= 1
+            elif c == 44 and depth == 0:
+                commas += 1
+            i -= 1
+        return commas
+
+    def _sig_after_char(mut self, pos: Int) -> None:
+        # Signature help: typing '(' after a function name shows its signature;
+        # ',' advances the argument index; ')' or Enter closes the card.
+        var ch = scintilla.char_at(pos)
+        if self.popup_kind == POPUP_SIG:
+            if ch == 41 or ch == 10 or ch == 13:
+                self.close_popup()
+                return
+            if ch == 44:
+                var t0 = scintilla.get_text()
+                self.sig_arg = self._sig_arg_index(t0, scintilla.get_pos())
+                self.draw_popup()
+                return
+        if ch != 40:
+            return
+        var text = scintilla.get_text()
+        var i = pos - 1
+        while i >= 0 and Int(text.unsafe_ptr()[i]) == 32:
+            i -= 1
+        var e = i + 1
+        while i >= 0:
+            var c = Int(text.unsafe_ptr()[i])
+            var ok = (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
+            if not ok:
+                break
+            i -= 1
+        if e - (i + 1) <= 0:
+            return
+        var name = substr(text, i + 1, e)
+        if len(self.symbols) == 0:
+            self._reindex()
+        var idx = find_symbol(self.symbols, name)
+        var sym = Symbol("", 0, "", 0, "", "")
+        if idx >= 0:
+            sym = self.symbols[idx].copy()
+        else:
+            # Not in the project index (file outside the project folder or
+            # not saved yet): look in the active file itself.
+            var local = index_text(text, self.tabs[self.active].path)
+            var li = find_symbol(local, name)
+            if li >= 0:
+                sym = local[li].copy()
+        if sym.name.byte_length() == 0:
+            return
+        if sym.kind != 0:
+            return
+        self.sig_sym = sym.copy()
+        self.sig_arg = 0
+        self.popup_kind = POPUP_SIG
+        self.popup_w = 480
+        self.popup_h = 52
+        var px = self.sci_x + 60
+        var py = self.sci_y + 40
+        if px + self.popup_w > self.w - 10:
+            px = self.w - self.popup_w - 10
+        if py + self.popup_h > self.h - 10:
+            py = self.h - self.popup_h - 10
+        if px < 0:
+            px = 0
+        if py < 0:
+            py = 0
+        self.popup_x = px
+        self.popup_y = py
+        host.popup_show(px, py, self.popup_w, self.popup_h)
+        # Keep keyboard focus in the editor: the card is informational only.
+        host.sci_focus()
+        self.draw_popup()
+        self.dirty = True
+
+    def _draw_sig(mut self, c: Canvas, pw: Int, ph: Int) -> None:
+        var th = self.theme.copy()
+        c.rect(0, 0, pw, ph, th.panel_alt, 8)
+        c.outline(0, 0, pw, ph, th.border, 8)
+        c.text(self.sig_sym.signature, 12, 6, pw - 24, 22, 12.0, 600, th.text, LEFT | VCENTER | ELLIPSIS, FONT_MONO)
+        var hint = "arg " + String(self.sig_arg + 1) + "  |  " + file_name(self.sig_sym.path) + ":" + String(self.sig_sym.line)
+        c.text(hint, 12, 28, pw - 24, 16, 10.5, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
 
     def _project_root(self) -> String:
         # Project folder, unless the active file lives outside it (a file
@@ -2699,6 +2799,12 @@ struct App(Movable):
             if vk == host.VK_ESCAPE or vk == host.VK_RETURN:
                 self.close_popup()
             return
+        if self.popup_kind == POPUP_SIG:
+            # Informational card: Esc dismisses; any other key closes it and
+            # still reaches the editor.
+            self.close_popup()
+            if vk == host.VK_ESCAPE:
+                return
         if self.popup_kind >= POPUP_SETTINGS:
             self._dialog_key(vk, mods)
             return
@@ -2852,6 +2958,7 @@ struct App(Movable):
             self.tabs[self.active].dirty = True
             if not self.autoclose_busy:
                 self._autoclose_after_char(b)
+                self._sig_after_char(b)
             self.refresh_lex()
             self._update_title()
             self.dirty = True
@@ -3887,6 +3994,8 @@ struct App(Movable):
             self._draw_hover(c, pw, ph)
         elif self.popup_kind == POPUP_RENAME:
             self._draw_rename(c, pw, ph)
+        elif self.popup_kind == POPUP_SIG:
+            self._draw_sig(c, pw, ph)
         host.frame_end(1)
         if self.dump_path.byte_length() > 0:
             self._write_ui_dump()
