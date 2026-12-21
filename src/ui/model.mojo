@@ -124,6 +124,8 @@ comptime A_SEARCH_RUN = 136
 comptime A_SEARCH_CASE = 137
 comptime A_SEARCH_HIT = 138
 comptime A_SEARCH_CLEAR = 139
+comptime A_TERM_START = 140
+comptime A_TERM_FIELD = 141
 
 
 @fieldwise_init

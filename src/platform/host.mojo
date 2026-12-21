@@ -527,6 +527,37 @@ def sci_get_caret(buf: List[Int32]):
 
 
 # --- processes -------------------------------------------------------------
+def term_start(cwd: String, cols: Int, rows: Int) -> Bool:
+    return (
+        external_call["mc_term_start", Int32](
+            cwd.unsafe_ptr(), Int32(cwd.byte_length()), Int32(cols), Int32(rows)
+        )
+        != 0
+    )
+
+
+def term_read(buf: List[Byte]) -> Int:
+    return Int(external_call["mc_term_read", Int32](buf.unsafe_ptr(), Int32(len(buf))))
+
+
+def term_write(var text: String) -> Int:
+    return Int(
+        external_call["mc_term_write", Int32](text.unsafe_ptr(), Int32(text.byte_length()))
+    )
+
+
+def term_running() -> Bool:
+    return external_call["mc_term_running", Int32]() != 0
+
+
+def term_resize(cols: Int, rows: Int):
+    external_call["mc_term_resize", NoneType](Int32(cols), Int32(rows))
+
+
+def term_stop():
+    external_call["mc_term_stop", NoneType]()
+
+
 def proc_start(cmdline: String, cwd: String) -> Int:
     return Int(
         external_call["mc_proc_start", Int32](

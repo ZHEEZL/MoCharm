@@ -161,3 +161,43 @@ def split_lines(text: String) -> List[String]:
         i += 1
     out.append(substr(text, start, n))
     return out^
+
+def strip_ansi(text: String) -> String:
+    # Remove ANSI/VT escape sequences (CSI, OSC) and control characters except
+    # CR/LF/TAB, so ConPTY output can be shown as plain text.
+    var out = String()
+    var n = text.byte_length()
+    var p = text.unsafe_ptr()
+    var i = 0
+    while i < n:
+        var c = Int(p[i])
+        if c == 27:  # ESC
+            i += 1
+            if i < n and Int(p[i]) == 91:  # '[' CSI
+                i += 1
+                while i < n and not (Int(p[i]) >= 64 and Int(p[i]) <= 126):
+                    i += 1
+                if i < n:
+                    i += 1
+            elif i < n and Int(p[i]) == 93:  # ']' OSC ... BEL or ST
+                i += 1
+                while i < n and Int(p[i]) != 7 and Int(p[i]) != 27:
+                    i += 1
+                if i < n and Int(p[i]) == 27:
+                    i += 1
+                    if i < n and Int(p[i]) == 92:
+                        i += 1
+                elif i < n:
+                    i += 1
+            else:
+                i += 1
+            continue
+        if c == 13:  # CR: drop (LF carries the line break)
+            i += 1
+            continue
+        if c < 32 and c != 10 and c != 9:
+            i += 1
+            continue
+        out += substr(text, i, i + 1)
+        i += 1
+    return out

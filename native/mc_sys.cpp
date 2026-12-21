@@ -598,6 +598,185 @@ MC_API void mc_proc_close(int id) {
 }
 
 // ---------------------------------------------------------------------------
+// Integrated terminal (Windows ConPTY)
+// ---------------------------------------------------------------------------
+// ConPTY is available on Windows 10 1809+; the functions are resolved at run
+// time so the host still loads on older systems.
+typedef HRESULT (WINAPI *CreatePseudoConsoleFn)(COORD, HANDLE, HANDLE, DWORD, HPCON*);
+typedef HRESULT (WINAPI *ResizePseudoConsoleFn)(HPCON, COORD);
+typedef void (WINAPI *ClosePseudoConsoleFn)(HPCON);
+
+struct TermSlot {
+    bool used = false;
+    HPCON hpc = nullptr;
+    HANDLE hPipeIn = nullptr;    // we write input here (ConPTY reads it)
+    HANDLE hPipeOut = nullptr;   // ConPTY writes output here (we read it)
+    HANDLE hProcess = nullptr;
+    HANDLE hThread = nullptr;
+    std::thread reader;
+    std::mutex mu;
+    std::string out;
+    std::atomic<bool> exited{false};
+    DWORD exitCode = 0;
+};
+
+static TermSlot g_term;
+static std::mutex g_termMu;
+
+static void term_reader(TermSlot* t) {
+    char buf[4096];
+    DWORD n = 0;
+    while (ReadFile(t->hPipeOut, buf, sizeof(buf), &n, nullptr) && n > 0) {
+        std::lock_guard<std::mutex> lk(t->mu);
+        if (t->out.size() < (1u << 20)) t->out.append(buf, (size_t)n);
+    }
+}
+
+static CreatePseudoConsoleFn term_create_fn() {
+    HMODULE k = GetModuleHandleW(L"kernel32.dll");
+    return k ? (CreatePseudoConsoleFn)GetProcAddress(k, "CreatePseudoConsole") : nullptr;
+}
+
+// Start an interactive shell in a pseudo console. Returns 1 on success.
+MC_API int mc_term_start(const char* cwd_utf8, int cwd_len, int cols, int rows) {
+    std::lock_guard<std::mutex> lk(g_termMu);
+    if (g_term.used) return 0;
+    auto fnCreate = term_create_fn();
+    auto fnClose = (ClosePseudoConsoleFn)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "ClosePseudoConsole");
+    if (!fnCreate || !fnClose) return 0;
+    if (cols < 20) cols = 20;
+    if (rows < 5) rows = 5;
+    HANDLE inRead = nullptr, inWrite = nullptr, outRead = nullptr, outWrite = nullptr;
+    if (!CreatePipe(&inRead, &inWrite, nullptr, 0)) return 0;
+    if (!CreatePipe(&outRead, &outWrite, nullptr, 0)) {
+        CloseHandle(inRead); CloseHandle(inWrite);
+        return 0;
+    }
+    HPCON hpc = nullptr;
+    COORD size{ (SHORT)cols, (SHORT)rows };
+    HRESULT hr = fnCreate(size, inRead, outWrite, 0, &hpc);
+    if (FAILED(hr) || !hpc) {
+        CloseHandle(inRead); CloseHandle(inWrite);
+        CloseHandle(outRead); CloseHandle(outWrite);
+        return 0;
+    }
+    // The child inherits the pseudo console; our ends of the pipes stay private.
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = nullptr;
+    si.hStdOutput = nullptr;
+    si.hStdError = nullptr;
+    PROCESS_INFORMATION pi{};
+    std::wstring cmd = L"cmd.exe";
+    std::vector<wchar_t> cmdbuf(cmd.begin(), cmd.end());
+    cmdbuf.push_back(L'\0');
+    std::wstring wcwd = mc_w(cwd_utf8, cwd_len);
+    DWORD flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT;
+    STARTUPINFOEXW six{};
+    six.StartupInfo.cb = sizeof(six);
+    six.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    SIZE_T attrSize = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &attrSize);
+    std::vector<BYTE> attrBuf(attrSize);
+    auto attrList = (LPPROC_THREAD_ATTRIBUTE_LIST)attrBuf.data();
+    if (!InitializeProcThreadAttributeList(attrList, 1, 0, &attrSize)) {
+        fnClose(hpc);
+        CloseHandle(inRead); CloseHandle(inWrite);
+        CloseHandle(outRead); CloseHandle(outWrite);
+        return 0;
+    }
+    UpdateProcThreadAttribute(attrList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, hpc, sizeof(hpc), nullptr, nullptr);
+    six.lpAttributeList = attrList;
+    BOOL ok = CreateProcessW(nullptr, cmdbuf.data(), nullptr, nullptr, FALSE, flags, nullptr,
+                             wcwd.empty() ? nullptr : wcwd.c_str(), &six.StartupInfo, &pi);
+    DeleteProcThreadAttributeList(attrList);
+    // Our ends: close the child-side handles now that the console owns them.
+    CloseHandle(inRead);
+    CloseHandle(outWrite);
+    if (!ok) {
+        fnClose(hpc);
+        CloseHandle(inWrite);
+        CloseHandle(outRead);
+        return 0;
+    }
+    g_term.used = true;
+    g_term.hpc = hpc;
+    g_term.hPipeIn = inWrite;
+    g_term.hPipeOut = outRead;
+    g_term.hProcess = pi.hProcess;
+    g_term.hThread = pi.hThread;
+    g_term.exited = false;
+    g_term.exitCode = 0;
+    {
+        std::lock_guard<std::mutex> lk2(g_term.mu);
+        g_term.out.clear();
+    }
+    g_term.reader = std::thread(term_reader, &g_term);
+    return 1;
+}
+
+MC_API int mc_term_running(void) {
+    if (!g_term.used) return 0;
+    if (g_term.exited.load()) return 0;
+    if (WaitForSingleObject(g_term.hProcess, 0) == WAIT_OBJECT_0) {
+        DWORD code = 0;
+        GetExitCodeProcess(g_term.hProcess, &code);
+        g_term.exitCode = code;
+        g_term.exited.store(true);
+        return 0;
+    }
+    return 1;
+}
+
+MC_API int mc_term_read(char* buf, int cap) {
+    if (!g_term.used || !buf || cap <= 0) return 0;
+    std::lock_guard<std::mutex> lk(g_term.mu);
+    int n = (int)g_term.out.size();
+    if (n > cap) n = cap;
+    if (n > 0) {
+        memcpy(buf, g_term.out.data(), (size_t)n);
+        g_term.out.erase(0, (size_t)n);
+    }
+    return n;
+}
+
+MC_API int mc_term_write(const char* buf, int len) {
+    if (!g_term.used || !g_term.hPipeIn || !buf || len <= 0) return 0;
+    DWORD written = 0;
+    if (!WriteFile(g_term.hPipeIn, buf, (DWORD)len, &written, nullptr)) return 0;
+    return (int)written;
+}
+
+MC_API void mc_term_resize(int cols, int rows) {
+    if (!g_term.used || !g_term.hpc) return;
+    auto fnResize = (ResizePseudoConsoleFn)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "ResizePseudoConsole");
+    if (!fnResize) return;
+    if (cols < 20) cols = 20;
+    if (rows < 5) rows = 5;
+    COORD size{ (SHORT)cols, (SHORT)rows };
+    fnResize(g_term.hpc, size);
+}
+
+MC_API void mc_term_stop(void) {
+    if (!g_term.used) return;
+    if (g_term.hProcess) TerminateProcess(g_term.hProcess, 1);
+    // Close the pseudo console BEFORE joining the reader: closing it releases
+    // the console's write end of our output pipe, so ReadFile returns and the
+    // reader thread can finish. Joining first would block forever.
+    auto fnClose = (ClosePseudoConsoleFn)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "ClosePseudoConsole");
+    if (g_term.hpc && fnClose) fnClose(g_term.hpc);
+    g_term.hpc = nullptr;
+    if (g_term.hPipeIn) { CloseHandle(g_term.hPipeIn); g_term.hPipeIn = nullptr; }
+    if (g_term.reader.joinable()) g_term.reader.join();
+    if (g_term.hPipeOut) { CloseHandle(g_term.hPipeOut); g_term.hPipeOut = nullptr; }
+    if (g_term.hThread) { CloseHandle(g_term.hThread); g_term.hThread = nullptr; }
+    if (g_term.hProcess) { CloseHandle(g_term.hProcess); g_term.hProcess = nullptr; }
+    g_term.used = false;
+    g_term.exited = true;
+}
+
+// ---------------------------------------------------------------------------
 // Native dialogs
 // ---------------------------------------------------------------------------
 static bool com_ready() {

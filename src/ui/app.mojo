@@ -112,6 +112,8 @@ from src.ui.model import (
     A_SEARCH_CASE,
     A_SEARCH_HIT,
     A_SEARCH_CLEAR,
+    A_TERM_START,
+    A_TERM_FIELD,
     Tab,
     Hit,
     PopupItem,
@@ -143,6 +145,7 @@ from src.core.util import (
     utf8_append,
     utf8_pop,
     strip_bom,
+    strip_ansi,
     with_alpha,
     spaces,
 )
@@ -330,6 +333,11 @@ struct App(Movable):
     var search_msg: String
     var search_matches: List[Match]
     var search_scroll: Int
+    var term_on: Bool
+    var term_focus: Bool
+    var term_out: String
+    var term_raw: String
+    var term_input: String
 
     def __init__(out self, st: Settings, sdk: Sdk):
         self.settings = st.copy()
@@ -434,6 +442,11 @@ struct App(Movable):
         self.search_msg = ""
         self.search_matches = List[Match]()
         self.search_scroll = 0
+        self.term_on = False
+        self.term_focus = False
+        self.term_out = ""
+        self.term_raw = ""
+        self.term_input = ""
 
     # ------------------------------------------------------------------ state
 
@@ -1743,6 +1756,12 @@ struct App(Movable):
             self.search_msg = ""
             self.search_scroll = 0
             self.dirty = True
+        elif action == A_TERM_START:
+            self._term_start()
+        elif action == A_TERM_FIELD:
+            self.term_focus = True
+            host.focus_main()
+            self.dirty = True
         elif action == A_SEARCH_HIT:
             if arg >= 0 and arg < len(self.search_matches):
                 var m = self.search_matches[arg].copy()
@@ -2109,6 +2128,11 @@ struct App(Movable):
                 self.draw_popup()
 
     def _on_char(mut self, cp: Int) -> None:
+        if self.popup_kind == 0 and self.term_focus and self.bottom_tab == 2:
+            if cp >= 32 and cp != 127:
+                self.term_input = utf8_append(self.term_input, cp)
+                self.dirty = True
+            return
         if self.popup_kind == 0 and self.search_focus and self.bottom_tab == 3:
             if cp >= 32 and cp != 127:
                 self.search_text = utf8_append(self.search_text, cp)
@@ -2185,6 +2209,21 @@ struct App(Movable):
         if self.popup_kind >= POPUP_SETTINGS:
             self._dialog_key(vk, mods)
             return
+        if self.popup_kind == 0 and self.term_focus and self.bottom_tab == 2:
+            # The TERMINAL input line has keyboard focus.
+            if vk == host.VK_ESCAPE:
+                self.term_focus = False
+                self.dirty = True
+                return
+            if vk == host.VK_RETURN:
+                self._term_send()
+                return
+            if vk == host.VK_BACK:
+                self.term_input = utf8_pop(self.term_input)
+                self.dirty = True
+                return
+            if (mods & host.MOD_CTRL) == 0:
+                return
         if self.popup_kind == 0 and self.search_focus and self.bottom_tab == 3:
             # The SEARCH panel field has keyboard focus.
             if vk == host.VK_ESCAPE:
@@ -2435,6 +2474,7 @@ struct App(Movable):
                     # caret moved: re-evaluate the bracket pair under it
                     self._update_braces()
             self._check_external_changes()
+            self._term_poll()
             if self.dirty:
                 self.dirty = False
                 self.draw()
@@ -3154,8 +3194,7 @@ struct App(Movable):
                         if ly > cy_p + ch_p:
                             break
             elif self.bottom_tab == 2:
-                c.text("Integrated terminal (ConPTY) is planned for a later milestone.", ed_x + 18, cy_p + 12, ed_w - 36, 22, 12.5, 400, th.text_soft, LEFT | VCENTER | ELLIPSIS)
-                c.text("Output from Run / Build streams into the OUTPUT tab above.", ed_x + 18, cy_p + 36, ed_w - 36, 22, 12.0, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
+                self._draw_terminal_panel(c, ed_x, cy_p, ed_w, ch_p)
             else:
                 self._draw_search_panel(c, ed_x, cy_p, ed_w, ch_p)
             c.unclip()
@@ -3484,6 +3523,101 @@ struct App(Movable):
         var h = self.welcome_hits[idx].copy()
         if h.action != A_NONE:
             self._dispatch(h.action, h.arg)
+
+    def _draw_terminal_panel(mut self, c: Canvas, x: Int, y: Int, w: Int, h: Int) -> None:
+        # TERMINAL tab: ConPTY shell output + a single input line at the bottom.
+        var th = self.theme.copy()
+        if not self.term_on:
+            c.text("No terminal running. Press Enter or click here to start a shell.", x + 18, y + 12, w - 36, 22, 12.5, 400, th.text_soft, LEFT | VCENTER | ELLIPSIS)
+            self.hits.append(Hit(x, y, w, h, A_TERM_START, 0))
+            return
+        var line_h = 17
+        var input_h = 24
+        var out_h = h - input_h - 4
+        # Output: last N lines that fit.
+        var lines = split_lines(self.term_out)
+        var nl = len(lines)
+        while nl > 0 and lines[nl - 1].byte_length() == 0:
+            nl -= 1
+        var rows = max(1, (out_h - 6) // line_h)
+        var start = nl - rows
+        if start < 0:
+            start = 0
+        var ly = y + 4
+        for i in range(start, nl):
+            var line = lines[i]
+            if line.byte_length() > 0 and Int(line.unsafe_ptr()[line.byte_length() - 1]) == 13:
+                line = substr(line, 0, line.byte_length() - 1)
+            c.text(line, x + 12, ly, w - 24, line_h, 12.0, 400, th.text, LEFT | VCENTER | ELLIPSIS, FONT_MONO)
+            ly += line_h
+        # Input line
+        var iy = y + h - input_h - 2
+        c.rect(x + 8, iy, w - 16, input_h, th.editor_bg, 5)
+        c.outline(x + 8, iy, w - 16, input_h, th.accent if self.term_focus else th.border, 5)
+        var prompt = "> " + self.term_input
+        c.text(prompt, x + 14, iy, w - 28, input_h, 12.0, 400, th.text, LEFT | VCENTER | ELLIPSIS, FONT_MONO)
+        if self.term_focus:
+            var tw = c.text_w(prompt, 12.0, 400)
+            var cx = x + 14 + tw + 1
+            if cx > x + w - 16:
+                cx = x + w - 16
+            if (self.frame_no // 30) % 2 == 0:
+                c.rect(cx, iy + 5, 2, input_h - 10, th.accent, 1)
+        self.hits.append(Hit(x + 8, iy, w - 16, input_h, A_TERM_FIELD, 0))
+
+    def _term_poll(mut self) -> None:
+        # Drain ConPTY output into term_out (called from the main loop).
+        if not self.term_on:
+            return
+        var buf = List[Byte](length=16384, fill=0)
+        var got = 0
+        while True:
+            var n = host.term_read(buf)
+            if n <= 0:
+                break
+            got += n
+            self.term_raw += String(unsafe_from_utf8=Span(unsafe_ptr=buf.unsafe_ptr(), length=n))
+            if got > 200000:
+                break
+        if got > 0:
+            # Strip ANSI/VT control sequences and redraw the plain text view.
+            self.term_out = strip_ansi(self.term_raw)
+            if self.term_out.byte_length() > 200000:
+                self.term_out = substr(self.term_out, self.term_out.byte_length() - 120000, self.term_out.byte_length())
+            if self.term_raw.byte_length() > 400000:
+                self.term_raw = substr(self.term_raw, self.term_raw.byte_length() - 200000, self.term_raw.byte_length())
+            self.dirty = True
+        if not host.term_running():
+            self.term_on = False
+            self.term_out += "\n[terminal exited]\n"
+            self.dirty = True
+
+    def _term_start(mut self) -> None:
+        if self.term_on:
+            return
+        var cwd = self.project.root
+        if cwd.byte_length() == 0:
+            cwd = host.fs_config_dir()
+        if host.term_start(cwd, 100, 24):
+            self.term_on = True
+            self.term_focus = True
+            self.term_out = ""
+            self.term_raw = ""
+            self.term_input = ""
+            host.focus_main()
+            self.dirty = True
+        else:
+            self.term_out = "[moJoJo] could not start the terminal (ConPTY unavailable)\n"
+            self.dirty = True
+
+    def _term_send(mut self) -> None:
+        if not self.term_on:
+            self._term_start()
+            return
+        var line = self.term_input + "\r"
+        _ = host.term_write(line)
+        self.term_input = ""
+        self.dirty = True
 
     def _draw_search_panel(mut self, c: Canvas, x: Int, y: Int, w: Int, h: Int) -> None:
         # SEARCH tab: a query field on top, matching lines below.
