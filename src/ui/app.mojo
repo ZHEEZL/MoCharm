@@ -122,8 +122,15 @@ from src.ui.model import (
     A_COMPLETE_PICK,
     A_GOTO_DEF,
     A_HOVER_DOC,
+    A_FIND_USAGES,
+    A_RENAME_OPEN,
+    A_RENAME_FIELD,
+    A_RENAME_APPLY,
+    A_RENAME_CLOSE,
+    A_FORMAT_DOC,
     POPUP_COMPLETE,
     POPUP_HOVER,
+    POPUP_RENAME,
     Tab,
     Hit,
     PopupItem,
@@ -176,8 +183,9 @@ from src.settings.settings import (
     Session,
 )
 from src.workspace.project import Project, TreeRow
-from src.workspace.search import Match, search_project
+from src.workspace.search import Match, search_project, find_usages, rename_in_project
 from src.language.index import Symbol, index_project, index_file, find_symbol, completions, word_at
+from src.language.format import format_mojo
 from src.compiler.sdk import Sdk, detect_sdk
 from src.compiler.runner import (
     Job,
@@ -359,6 +367,9 @@ struct App(Movable):
     var search_msg: String
     var search_matches: List[Match]
     var search_scroll: Int
+    var rename_text: String
+    var rename_old: String
+    var rename_msg: String
     var term_on: Bool
     var term_focus: Bool
     var term_out: String
@@ -479,6 +490,9 @@ struct App(Movable):
         self.search_msg = ""
         self.search_matches = List[Match]()
         self.search_scroll = 0
+        self.rename_text = ""
+        self.rename_old = ""
+        self.rename_msg = ""
         self.term_on = False
         self.term_focus = False
         self.term_out = ""
@@ -894,6 +908,140 @@ struct App(Movable):
         self.popup_y = py
         host.popup_show(px, py, self.popup_w, self.popup_h)
         self.draw_popup()
+        self.dirty = True
+
+    def _format_document(mut self) -> None:
+        # Edit > Format Document: conservative whitespace formatting of the
+        # active buffer (the port has no mojo format binary).
+        if not self.has_tab():
+            return
+        var text = scintilla.get_text()
+        var fmt = format_mojo(text)
+        if fmt == text:
+            self.status_msg = "Already formatted"
+            self.dirty = True
+            return
+        var pos = scintilla.get_pos()
+        scintilla.set_text(fmt)
+        scintilla.goto_pos(min(pos, fmt.byte_length()))
+        self.tabs[self.active].dirty = True
+        self.tabs[self.active].text = fmt
+        self.refresh_lex()
+        self._update_title()
+        self.status_msg = "Formatted " + self.tabs[self.active].name
+        self.dirty = True
+
+    def _project_root(self) -> String:
+        # Project folder, unless the active file lives outside it (a file
+        # opened from another folder): then search that file's own folder.
+        var root = self.project.root
+        if not self.has_tab():
+            return root
+        var p = self.tabs[self.active].path
+        if p.byte_length() == 0:
+            return root
+        if root.byte_length() == 0:
+            return dir_name(p)
+        var low_r = root.lower()
+        var low_p = p.lower()
+        if low_p.byte_length() >= low_r.byte_length() and substr(low_p, 0, low_r.byte_length()) == low_r:
+            return root
+        return dir_name(p)
+
+    def _find_usages(mut self) -> None:
+        # Shift+F12: whole-word occurrences of the symbol under the caret in
+        # the SEARCH panel tab.
+        if not self.has_tab():
+            return
+        var text = scintilla.get_text()
+        var word = word_at(text, scintilla.get_pos())
+        if word.byte_length() == 0:
+            self.status_msg = "No symbol under the caret"
+            self.dirty = True
+            return
+        var root = self._project_root()
+        if root.byte_length() == 0:
+            self.status_msg = "Open a folder to find usages"
+            self.dirty = True
+            return
+        self.search_matches = find_usages(root, word)
+        self.search_scroll = 0
+        self.search_text = word
+        self.search_msg = (
+            String(len(self.search_matches)) + " usage(s) of " + word
+            if len(self.search_matches) > 0
+            else "No usages for \"" + word + "\""
+        )
+        self.panel_open = True
+        self.bottom_tab = 3
+        self.settings.panel_open = True
+        self.settings.bottom_tab = 3
+        self.search_focus = False
+        self.status_msg = self.search_msg
+        self.dirty = True
+
+    def _open_rename(mut self) -> None:
+        # F2: rename the symbol under the caret across the project.
+        if not self.has_tab():
+            return
+        var text = scintilla.get_text()
+        var word = word_at(text, scintilla.get_pos())
+        if word.byte_length() == 0:
+            self.status_msg = "No symbol under the caret"
+            self.dirty = True
+            return
+        if self.popup_kind > 0:
+            host.popup_hide()
+        self.rename_old = word
+        self.rename_text = word
+        self.rename_msg = ""
+        self.popup_hot = -1
+        self.popup_kind = POPUP_RENAME
+        self.popup_w = 360
+        self.popup_h = 150
+        self.popup_x = max(0, (self.w - self.popup_w) // 2)
+        self.popup_y = max(0, (self.h - self.popup_h) // 2)
+        host.popup_show(self.popup_x, self.popup_y, self.popup_w, self.popup_h)
+        host.focus_main()
+        self.draw_popup()
+        self.dirty = True
+
+    def _apply_rename(mut self) -> None:
+        var new_word = str_strip(self.rename_text)
+        if new_word.byte_length() == 0:
+            self.rename_msg = "Enter a new name"
+            self.draw_popup()
+            return
+        if new_word == self.rename_old:
+            self.close_popup()
+            return
+        var root = self._project_root()
+        if root.byte_length() == 0:
+            self.rename_msg = "Open a folder to rename"
+            self.draw_popup()
+            return
+        var n = rename_in_project(root, self.rename_old, new_word)
+        self.close_popup()
+        # Reload open tabs from disk so the editor shows the renamed text.
+        for k in range(len(self.tabs)):
+            var p = self.tabs[k].path
+            if p.byte_length() > 0 and host.fs_exists(p) and not host.fs_is_dir(p):
+                var fresh = host.fs_read(p)
+                self.tabs[k].text = fresh
+                self.tabs[k].mtime = host.fs_mtime(p)
+                if k == self.active:
+                    var pos = scintilla.get_pos()
+                    scintilla.set_text(fresh)
+                    scintilla.goto_pos(min(pos, fresh.byte_length()))
+                    self.refresh_lex()
+                self.tabs[k].dirty = False
+        self._reindex()
+        # Refresh the SEARCH panel if it was showing usages of the old name.
+        if len(self.search_matches) > 0 and self.search_text == self.rename_old:
+            self.search_matches = find_usages(root, new_word)
+            self.search_text = new_word
+            self.search_msg = String(len(self.search_matches)) + " usage(s) of " + new_word
+        self.status_msg = "Renamed " + self.rename_old + " -> " + new_word + " (" + String(n) + " occurrence(s))"
         self.dirty = True
 
     # ------------------------------------------------------------ start screen
@@ -1576,6 +1724,10 @@ struct App(Movable):
             items.append(PopupItem("Find Next", "F3", A_FIND_NEXT, 0, ed, 0))
             items.append(PopupItem("Go to Line...", "Ctrl+G", A_GOTO_OPEN, 0, ed, 0))
             items.append(PopupItem("Search in Project...", "Ctrl+Shift+F", A_SEARCH_FIELD, 0, True, 0))
+            items.append(menu_sep())
+            items.append(PopupItem("Find Usages", "Shift+F12", A_FIND_USAGES, 0, ed, 0))
+            items.append(PopupItem("Rename Symbol...", "F2", A_RENAME_OPEN, 0, ed, 0))
+            items.append(PopupItem("Format Document", "Ctrl+Shift+I", A_FORMAT_DOC, 0, ed, 0))
         elif which == 2:
             items.append(menu_item("Hide Split Editor" if self.split_on else "Split Editor", "", A_TOGGLE_SPLIT))
             items.append(menu_item("Hide Minimap" if self.minimap_on else "Show Minimap", "", A_TOGGLE_MINIMAP))
@@ -2039,6 +2191,18 @@ struct App(Movable):
             self._goto_definition()
         elif action == A_HOVER_DOC:
             self._hover_doc()
+        elif action == A_FIND_USAGES:
+            self._find_usages()
+        elif action == A_RENAME_OPEN:
+            self._open_rename()
+        elif action == A_RENAME_FIELD:
+            self.dirty = True
+        elif action == A_RENAME_APPLY:
+            self._apply_rename()
+        elif action == A_RENAME_CLOSE:
+            self.close_popup()
+        elif action == A_FORMAT_DOC:
+            self._format_document()
         elif action == A_SEARCH_HIT:
             if arg >= 0 and arg < len(self.search_matches):
                 var m = self.search_matches[arg].copy()
@@ -2357,7 +2521,7 @@ struct App(Movable):
                 self._dispatch(act, arg)
             return
         if x < 0 or y < 0 or x >= self.popup_w or y >= self.popup_h:
-            if self.popup_kind == POPUP_ABOUT or self.popup_kind == POPUP_GOTO or self.popup_kind == POPUP_HOVER:
+            if self.popup_kind == POPUP_ABOUT or self.popup_kind == POPUP_GOTO or self.popup_kind == POPUP_HOVER or self.popup_kind == POPUP_RENAME:
                 self.close_popup()
             return
         var idx = find_hit(self.popup_hits, x, y)
@@ -2390,6 +2554,17 @@ struct App(Movable):
             elif vk == host.VK_BACK:
                 self.clone_text = utf8_pop(self.clone_text)
                 self.clone_msg = ""
+                self.dirty = True
+                self.draw_popup()
+            return
+        if self.popup_kind == POPUP_RENAME:
+            if vk == host.VK_ESCAPE:
+                self.close_popup()
+            elif vk == host.VK_RETURN:
+                self._apply_rename()
+            elif vk == host.VK_BACK:
+                self.rename_text = utf8_pop(self.rename_text)
+                self.rename_msg = ""
                 self.dirty = True
                 self.draw_popup()
             return
@@ -2444,6 +2619,13 @@ struct App(Movable):
             if cp >= 48 and cp <= 57:
                 self.goto_text = utf8_append(self.goto_text, cp)
                 self.goto_msg = ""
+                self.dirty = True
+                self.draw_popup()
+            return
+        if self.popup_kind == POPUP_RENAME:
+            if cp >= 32 and cp != 127:
+                self.rename_text = utf8_append(self.rename_text, cp)
+                self.rename_msg = ""
                 self.dirty = True
                 self.draw_popup()
             return
@@ -2591,8 +2773,14 @@ struct App(Movable):
         elif vk == host.VK_F1:
             self._dispatch(A_ABOUT, 0)
         elif vk == 123:
-            # F12: go to definition of the symbol under the caret.
-            self._dispatch(A_GOTO_DEF, 0)
+            # F12: go to definition; Shift+F12: find usages.
+            if shift:
+                self._dispatch(A_FIND_USAGES, 0)
+            else:
+                self._dispatch(A_GOTO_DEF, 0)
+        elif vk == 113:
+            # F2: rename the symbol under the caret.
+            self._dispatch(A_RENAME_OPEN, 0)
         elif ctrl and vk == host.VK_SPACE:
             self._dispatch(A_COMPLETE_OPEN, 0)
         elif ctrl and vk == 75:
@@ -2607,6 +2795,9 @@ struct App(Movable):
             self._dispatch(A_CLOSE_TAB, 0)
         elif ctrl and vk == 66:
             self._dispatch(A_BUILD, 0)
+        elif ctrl and vk == 73 and shift:
+            # Ctrl+Shift+I: format the active document.
+            self._dispatch(A_FORMAT_DOC, 0)
         elif ctrl and vk == 70 and shift:
             # Ctrl+Shift+F: project-wide search in the bottom panel.
             self.panel_open = True
@@ -3694,6 +3885,8 @@ struct App(Movable):
             self._draw_complete(c, pw, ph)
         elif self.popup_kind == POPUP_HOVER:
             self._draw_hover(c, pw, ph)
+        elif self.popup_kind == POPUP_RENAME:
+            self._draw_rename(c, pw, ph)
         host.frame_end(1)
         if self.dump_path.byte_length() > 0:
             self._write_ui_dump()
@@ -4125,6 +4318,39 @@ struct App(Movable):
             c.text(s.signature, 196, yy, pw - 204, 24, 11.0, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS, FONT_MONO)
             self.popup_hits.append(Hit(4, yy, pw - 8, 24, A_COMPLETE_PICK, k))
             yy += 24
+
+    def _draw_rename(mut self, c: Canvas, pw: Int, ph: Int) -> None:
+        var th = self.theme.copy()
+        c.rect(0, 0, pw, ph, th.panel_alt, 10)
+        c.outline(0, 0, pw, ph, th.border, 10)
+        c.text("Rename Symbol", 20, 12, pw - 60, 26, 14.0, 700, th.text, LEFT | VCENTER)
+        var hovx = self.popup_hot == len(self.popup_hits)
+        c.rect(pw - 38, 13, 24, 24, th.hover if hovx else th.panel_alt, 5)
+        icons.draw_icon(c, icons.ICON_CLOSE, pw - 26, 25, 11, th.text if hovx else th.text_soft)
+        self.popup_hits.append(Hit(pw - 38, 13, 24, 24, A_RENAME_CLOSE, 0))
+        c.text("Old name: " + self.rename_old, 20, 42, pw - 40, 18, 11.0, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
+        var fx = 20
+        var fy = 64
+        var fw = pw - 40
+        var fh = 30
+        c.rect(fx, fy, fw, fh, th.editor_bg, 6)
+        c.outline(fx, fy, fw, fh, th.accent, 6)
+        c.text(self.rename_text, fx + 9, fy, fw - 18, fh, 12.5, 400, th.text, LEFT | VCENTER | ELLIPSIS)
+        var tw = c.text_w(self.rename_text, 12.5, 400)
+        var cx = fx + 9 + tw + 1
+        if cx > fx + fw - 12:
+            cx = fx + fw - 12
+        if (self.frame_no // 30) % 2 == 0:
+            c.rect(cx, fy + 6, 2, fh - 12, th.accent, 1)
+        self.popup_hits.append(Hit(fx, fy, fw, fh, A_RENAME_FIELD, 0))
+        var hint = "Renames whole-word matches in the project folder."
+        var hc = th.text_dim
+        if self.rename_msg.byte_length() > 0:
+            hint = self.rename_msg
+            hc = th.warning
+        c.text(hint, 20, 100, pw - 40, 18, 11.0, 400, hc, LEFT | VCENTER | ELLIPSIS)
+        self._pbtn(c, 20, ph - 38, 84, 26, A_RENAME_CLOSE, 0, "Cancel", 0, False)
+        self._pbtn(c, pw - 104, ph - 38, 84, 26, A_RENAME_APPLY, 0, "Rename", 1, False)
 
     def _draw_hover(mut self, c: Canvas, pw: Int, ph: Int) -> None:
         var th = self.theme.copy()

@@ -136,6 +136,13 @@ comptime A_COMPLETE_OPEN = 142
 comptime A_COMPLETE_PICK = 143
 comptime A_GOTO_DEF = 144
 comptime A_HOVER_DOC = 145
+comptime A_FIND_USAGES = 146
+comptime A_RENAME_OPEN = 147
+comptime A_RENAME_FIELD = 148
+comptime A_RENAME_APPLY = 149
+comptime A_RENAME_CLOSE = 150
+comptime POPUP_RENAME = 9
+comptime A_FORMAT_DOC = 151
 
 
 @fieldwise_init

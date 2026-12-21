@@ -85,12 +85,12 @@ int mc_logical(int px) {
 HWND mc_main_hwnd() { return g.hwnd; }
 
 bool mc_is_global_shortcut(int vk, int mods) {
-    if (vk == VK_F3 || vk == VK_F5 || vk == VK_F6 || vk == VK_F7 || vk == VK_F9 || vk == VK_F12) return true;
+    if (vk == VK_F2 || vk == VK_F3 || vk == VK_F5 || vk == VK_F6 || vk == VK_F7 || vk == VK_F9 || vk == VK_F12) return true;
     if (mods & MC_MOD_CTRL) {
         switch (vk) {
             case 'S': case 'N': case 'O': case 'W': case 'P': case 'B':
             case 'G': case 'H': case 'F': case 'J': case 'T': case 'Q':
-            case 'K':
+            case 'K': case 'I':
             case VK_TAB: case VK_SPACE: case VK_PRIOR: case VK_NEXT:
             case VK_OEM_PLUS: case VK_OEM_MINUS: case VK_ADD: case VK_SUBTRACT:
             case '0':
