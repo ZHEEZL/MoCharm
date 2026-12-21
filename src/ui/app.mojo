@@ -1588,7 +1588,7 @@ struct App(Movable):
         elif action == A_ABOUT:
             self.open_about()
         elif action == A_GITHUB:
-            host.open_url("https://github.com/ZHEEZL/MoCharm")
+            host.open_url("https://github.com/ZHEEZL/moJoJo")
         elif action == A_SETTINGS:
             self.open_settings_dialog()
         elif action == A_DLG_CLOSE:
