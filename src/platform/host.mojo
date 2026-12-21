@@ -312,6 +312,26 @@ def sci_set_dark(dark: Bool):
     external_call["mc_sci_set_dark", NoneType](Int32(1) if dark else Int32(0))
 
 
+def sci_split_create() -> Bool:
+    return external_call["mc_sci_split_create", Int32]() != 0
+
+
+def sci_split_rect(x: Int, y: Int, w: Int, h: Int):
+    external_call["mc_sci_split_rect", NoneType](Int32(x), Int32(y), Int32(w), Int32(h))
+
+
+def sci_split_show(visible: Bool):
+    external_call["mc_sci_split_show", NoneType](Int32(1) if visible else Int32(0))
+
+
+def sci_target(which: Int):
+    external_call["mc_sci_target", NoneType](Int32(which))
+
+
+def sci_split_exists() -> Bool:
+    return external_call["mc_sci_split_exists", Int32]() != 0
+
+
 def sci_focus():
     external_call["mc_sci_focus", NoneType]()
 

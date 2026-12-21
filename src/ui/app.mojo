@@ -97,6 +97,7 @@ from src.ui.model import (
     A_GOTO_APPLY,
     A_GOTO_CLOSE,
     A_EOL_TOGGLE,
+    A_TOGGLE_SPLIT,
     Tab,
     Hit,
     PopupItem,
@@ -278,6 +279,12 @@ struct App(Movable):
     var tab_drag_tw: Int
     var tab_drag_ed_x: Int
     var ext_check_ms: Int
+    var split_on: Bool
+    var split_x: Int
+    var split_y: Int
+    var split_w: Int
+    var split_h: Int
+    var split_visible: Bool
 
     def __init__(out self, st: Settings, sdk: Sdk):
         self.settings = st.copy()
@@ -351,6 +358,12 @@ struct App(Movable):
         self.tab_drag_tw = 190
         self.tab_drag_ed_x = 0
         self.ext_check_ms = 0
+        self.split_on = False
+        self.split_x = -1
+        self.split_y = -1
+        self.split_w = -1
+        self.split_h = -1
+        self.split_visible = False
 
     # ------------------------------------------------------------------ state
 
@@ -398,11 +411,19 @@ struct App(Movable):
     def refresh_lex(self) -> None:
         if not self.has_tab():
             return
+        host.sci_target(0)
         var txt = scintilla.get_text()
-        scintilla.apply_lex(lex(txt))
+        var lx = lex(txt)
+        scintilla.apply_lex(lx)
         var folds = compute_fold_levels(txt)
         scintilla.set_fold_levels(folds[0], folds[1], len(folds[0]))
         self._update_braces()
+        # the split view shares the document but has its own style/fold state
+        if self.split_on and host.sci_split_exists():
+            host.sci_target(1)
+            scintilla.apply_lex(lx)
+            scintilla.set_fold_levels(folds[0], folds[1], len(folds[0]))
+            host.sci_target(0)
 
     def reconfigure_editor(mut self) -> None:
         var scale = host.get_dpi_scale()
@@ -1043,6 +1064,7 @@ struct App(Movable):
             items.append(PopupItem("Find Next", "F3", A_FIND_NEXT, 0, ed, 0))
             items.append(PopupItem("Go to Line...", "Ctrl+G", A_GOTO_OPEN, 0, ed, 0))
         elif which == 2:
+            items.append(menu_item("Hide Split Editor" if self.split_on else "Split Editor", "", A_TOGGLE_SPLIT))
             items.append(menu_item("Hide Sidebar" if self.sidebar_open else "Show Sidebar", "", A_TOGGLE_SIDEBAR))
             items.append(menu_item("Hide Panel" if self.panel_open else "Show Panel", "Ctrl+J", A_TOGGLE_PANEL))
             items.append(menu_sep())
@@ -1417,6 +1439,10 @@ struct App(Movable):
             self.close_popup()
         elif action == A_EOL_TOGGLE:
             self._toggle_eol()
+        elif action == A_TOGGLE_SPLIT:
+            self.split_on = not self.split_on
+            self.status_msg = "Split editor: on" if self.split_on else "Split editor: off"
+            self.dirty = True
 
     def _toggle_eol(mut self) -> None:
         if not self.has_tab():
@@ -2053,6 +2079,7 @@ struct App(Movable):
         self.hits.append(Hit(x, y, w, h, action, arg))
 
     def _place_sci(mut self, x: Int, y: Int, w: Int, h: Int) -> None:
+        host.sci_target(0)
         if self.has_tab() and w > 20 and h > 20:
             if not self.sci_visible:
                 host.sci_show(True)
@@ -2070,6 +2097,33 @@ struct App(Movable):
             if self.sci_visible:
                 host.sci_show(False)
                 self.sci_visible = False
+
+    def _place_split(mut self, x: Int, y: Int, w: Int, h: Int) -> None:
+        if not self.split_on or not self.has_tab() or w < 40 or h < 40:
+            if self.split_visible:
+                host.sci_target(1)
+                host.sci_split_show(False)
+                host.sci_target(0)
+                self.split_visible = False
+            return
+        if not host.sci_split_exists():
+            if not host.sci_split_create():
+                return
+            # configure the new view with the same theme and font
+            host.sci_target(1)
+            scintilla.configure(self.theme, self.settings.editor_font, Float32(self.settings.font_size), host.get_dpi_scale())
+            host.sci_target(0)
+        host.sci_target(1)
+        if not self.split_visible:
+            host.sci_split_show(True)
+            self.split_visible = True
+        if x != self.split_x or y != self.split_y or w != self.split_w or h != self.split_h:
+            host.sci_split_rect(x, y, w, h)
+            self.split_x = x
+            self.split_y = y
+            self.split_w = w
+            self.split_h = h
+        host.sci_target(0)
 
     def _write_ui_dump(self) -> None:
         var out = String()
@@ -2559,7 +2613,14 @@ struct App(Movable):
                 self._draw_find_bar(c, ed_x, tabbar_y + TABBAR_H, ed_w, find_h)
             # editor backdrop
             c.rect(ed_x, ed_sci_y, ed_w, ed_sci_h, th.editor_bg)
-            self._place_sci(ed_x, ed_sci_y, ed_w, ed_sci_h)
+            if self.split_on and ed_w >= 520:
+                var half = (ed_w - 6) // 2
+                self._place_sci(ed_x, ed_sci_y, half, ed_sci_h)
+                c.rect(ed_x + half, ed_sci_y, 6, ed_sci_h, th.border_soft, 0)
+                self._place_split(ed_x + half + 6, ed_sci_y, ed_w - half - 6, ed_sci_h)
+            else:
+                self._place_sci(ed_x, ed_sci_y, ed_w, ed_sci_h)
+                self._place_split(0, 0, 0, 0)
 
         # --- bottom panel
         if self.panel_open and ph > 0 and ed_w > 0:

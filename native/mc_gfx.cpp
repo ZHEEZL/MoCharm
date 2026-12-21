@@ -539,7 +539,7 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         case WM_NOTIFY: {
             NMHDR* nh = (NMHDR*)l;
-            if (g.sci && nh && nh->hwndFrom == g.sci) {
+            if (nh && (nh->hwndFrom == g.sci || (g.sci2 && nh->hwndFrom == g.sci2))) {
                 if (g_sciSuppress) return 0;
                 SCNotify* sc = (SCNotify*)l;
                 int code = (int)nh->code;
@@ -762,7 +762,7 @@ MC_API void mc_focus_main(void) {
 MC_API int mc_focus_state(void) {
     HWND f = GetFocus();
     if (!f) return 0;
-    if (g.sci && f == g.sci) return 2;
+    if (f == g.sci || (g.sci2 && f == g.sci2)) return 2;
     if (f == g.hwnd) return 1;
     if (g.hwnd && GetAncestor(f, GA_ROOT) == g.hwnd) return 1;
     return 0;

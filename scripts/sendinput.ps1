@@ -77,7 +77,7 @@ for ($i = 0; $i -lt 5 -and -not $ok; $i++) {
 }
 if (-not $ok) { throw "could not bring pid $ProcessId to the foreground" }
 
-$VK = @{ ctrl = 0x11; shift = 0x10; alt = 0x12; enter = 0x0D; esc = 0x1B; tab = 0x09; backspace = 0x08; delete = 0x2E; f3 = 0x72; f5 = 0x74 }
+$VK = @{ ctrl = 0x11; shift = 0x10; alt = 0x12; enter = 0x0D; esc = 0x1B; tab = 0x09; backspace = 0x08; delete = 0x2E; f3 = 0x72; f5 = 0x74; down = 0x28; up = 0x26; left = 0x25; right = 0x27; home = 0x24; end = 0x23 }
 foreach ($tok in $Sequence.Split('|')) {
     $tok = $tok.Trim()
     if (-not $tok) { continue }

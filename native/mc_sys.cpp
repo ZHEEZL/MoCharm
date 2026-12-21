@@ -57,6 +57,16 @@ static std::wstring module_dir() {
 // ---------------------------------------------------------------------------
 // Scintilla hosting
 // ---------------------------------------------------------------------------
+// Every mc_sci_* call targets the active view: the main editor or the split
+// view. Both are Scintilla windows; the split one shares the document.
+static HWND sci_t() { return g.sciTarget == 1 && g.sci2 ? g.sci2 : g.sci; }
+
+static HWND sci_make_child(int id) {
+    return CreateWindowExW(0, L"Scintilla", L"",
+                           WS_CHILD | WS_VSCROLL | WS_HSCROLL | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+                           0, 0, 100, 100, g.hwnd, (HMENU)(INT_PTR)id, g.hinst, nullptr);
+}
+
 MC_API int mc_sci_create(void) {
     if (g.sci) return 1;
     if (!g.hwnd || !g.hinst) return 0;
@@ -72,64 +82,100 @@ MC_API int mc_sci_create(void) {
             if (reg) reg(g.hinst);
         }
     }
-    g.sci = CreateWindowExW(0, L"Scintilla", L"",
-                            WS_CHILD | WS_VSCROLL | WS_HSCROLL | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
-                            0, 0, 100, 100, g.hwnd, (HMENU)(INT_PTR)1001, g.hinst, nullptr);
+    g.sci = sci_make_child(1001);
     if (!g.sci) return 0;
     ShowWindow(g.sci, SW_HIDE);
     return 1;
 }
 
-MC_API void mc_sci_set_rect(int x, int y, int w, int h) {
-    if (!g.sci) return;
+// Split view: a second Scintilla window that shares the main document.
+MC_API int mc_sci_split_create(void) {
+    if (g.sci2) return 1;
+    if (!g.sci) return 0;
+    g.sci2 = sci_make_child(1002);
+    if (!g.sci2) return 0;
+    ShowWindow(g.sci2, SW_HIDE);
+    // Share the document: ADDREF on the main doc, then point the split view at it.
+    long long doc = (long long)SendMessageW(g.sci, 2357, 0, 0);  // SCI_GETDOCPOINTER
+    if (doc) {
+        SendMessageW(g.sci, 2376, 0, (LPARAM)doc);               // SCI_ADDREFDOCUMENT
+        SendMessageW(g.sci2, 2358, 0, (LPARAM)doc);              // SCI_SETDOCPOINTER
+    }
+    return 1;
+}
+
+MC_API void mc_sci_split_rect(int x, int y, int w, int h) {
+    if (!g.sci2) return;
     int px = (int)lroundf((float)x * g.scale);
     int py = (int)lroundf((float)y * g.scale);
     int pw = (int)lroundf((float)w * g.scale);
     int ph = (int)lroundf((float)h * g.scale);
     if (pw < 1) pw = 1;
     if (ph < 1) ph = 1;
-    SetWindowPos(g.sci, nullptr, px, py, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(g.sci2, nullptr, px, py, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+MC_API void mc_sci_split_show(int visible) {
+    if (!g.sci2) return;
+    ShowWindow(g.sci2, visible ? SW_SHOWNA : SW_HIDE);
+}
+
+MC_API void mc_sci_target(int which) {
+    g.sciTarget = which == 1 ? 1 : 0;
+}
+
+MC_API int mc_sci_split_exists(void) { return g.sci2 ? 1 : 0; }
+
+MC_API void mc_sci_set_rect(int x, int y, int w, int h) {
+    if (!sci_t()) return;
+    int px = (int)lroundf((float)x * g.scale);
+    int py = (int)lroundf((float)y * g.scale);
+    int pw = (int)lroundf((float)w * g.scale);
+    int ph = (int)lroundf((float)h * g.scale);
+    if (pw < 1) pw = 1;
+    if (ph < 1) ph = 1;
+    SetWindowPos(sci_t(), nullptr, px, py, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 MC_API void mc_sci_set_dark(int dark) {
-    if (!g.sci) return;
+    if (!sci_t()) return;
     BOOL d = dark ? TRUE : FALSE;
-    DwmSetWindowAttribute(g.sci, 20, &d, sizeof(d));
-    DwmSetWindowAttribute(g.sci, 19, &d, sizeof(d));
+    DwmSetWindowAttribute(sci_t(), 20, &d, sizeof(d));
+    DwmSetWindowAttribute(sci_t(), 19, &d, sizeof(d));
     // This Scintilla build has no built-in dark mode, so the scrollbars are
     // painted by Windows. DarkMode_Explorer is the documented way to get dark
     // native scrollbars on Windows 10 1809+ and 11.
-    SetWindowTheme(g.sci, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+    SetWindowTheme(sci_t(), dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
 }
 
 MC_API void mc_sci_show(int visible) {
-    if (!g.sci) return;
-    ShowWindow(g.sci, visible ? SW_SHOWNA : SW_HIDE);
+    if (!sci_t()) return;
+    ShowWindow(sci_t(), visible ? SW_SHOWNA : SW_HIDE);
 }
 
 MC_API void mc_sci_focus(void) {
-    if (g.sci) SetFocus(g.sci);
+    if (sci_t()) SetFocus(sci_t());
 }
 
 MC_API int mc_sci_has_focus(void) {
-    return (g.sci && GetFocus() == g.sci) ? 1 : 0;
+    return (sci_t() && GetFocus() == sci_t()) ? 1 : 0;
 }
 
 MC_API void mc_sci_set_text(const char* utf8, int len) {
-    if (!g.sci || !utf8) return;
+    if (!sci_t() || !utf8) return;
     if (len < 0) len = (int)strlen(utf8);
     std::string s(utf8, (size_t)len);
     g_sciSuppress = true;
-    SendMessageW(g.sci, SCI_SETTEXT, 0, (LPARAM)s.c_str());
+    SendMessageW(sci_t(), SCI_SETTEXT, 0, (LPARAM)s.c_str());
     g_sciSuppress = false;
 }
 
 MC_API int mc_sci_get_text(char* out, int cap) {
-    if (!g.sci) return 0;
-    int len = (int)SendMessageW(g.sci, SCI_GETLENGTH, 0, 0);
+    if (!sci_t()) return 0;
+    int len = (int)SendMessageW(sci_t(), SCI_GETLENGTH, 0, 0);
     if (!out || cap <= 0) return len;
     std::string tmp((size_t)len + 1, '\0');
-    SendMessageW(g.sci, SCI_GETTEXT, (WPARAM)(len + 1), (LPARAM)tmp.data());
+    SendMessageW(sci_t(), SCI_GETTEXT, (WPARAM)(len + 1), (LPARAM)tmp.data());
     int n = len < cap - 1 ? len : cap - 1;
     if (n < 0) n = 0;
     memcpy(out, tmp.data(), (size_t)n);
@@ -138,32 +184,32 @@ MC_API int mc_sci_get_text(char* out, int cap) {
 }
 
 MC_API void mc_sci_add_text(const char* utf8, int len) {
-    if (!g.sci || !utf8 || len <= 0) return;
+    if (!sci_t() || !utf8 || len <= 0) return;
     std::string s(utf8, (size_t)len);
-    SendMessageW(g.sci, SCI_ADDTEXT, (WPARAM)len, (LPARAM)s.c_str());
+    SendMessageW(sci_t(), SCI_ADDTEXT, (WPARAM)len, (LPARAM)s.c_str());
 }
 
 MC_API long long mc_sci_send(unsigned int msg, long long wp, long long lp) {
-    if (!g.sci) return 0;
-    return (long long)SendMessageW(g.sci, (UINT)msg, (WPARAM)wp, (LPARAM)lp);
+    if (!sci_t()) return 0;
+    return (long long)SendMessageW(sci_t(), (UINT)msg, (WPARAM)wp, (LPARAM)lp);
 }
 
 MC_API int mc_sci_apply_styles(const int* starts, const int* lengths, const int* styles, int count) {
-    if (!g.sci || !starts || !lengths || !styles) return 0;
+    if (!sci_t() || !starts || !lengths || !styles) return 0;
     int applied = 0;
     for (int i = 0; i < count; i++) {
         if (lengths[i] <= 0) continue;
-        SendMessageW(g.sci, SCI_STARTSTYLING, (WPARAM)starts[i], 0);
-        SendMessageW(g.sci, SCI_SETSTYLING, (WPARAM)lengths[i], (LPARAM)styles[i]);
+        SendMessageW(sci_t(), SCI_STARTSTYLING, (WPARAM)starts[i], 0);
+        SendMessageW(sci_t(), SCI_SETSTYLING, (WPARAM)lengths[i], (LPARAM)styles[i]);
         applied++;
     }
     return applied;
 }
 
 MC_API int mc_sci_set_fold_levels(const int* lines, const int* levels, int count) {
-    if (!g.sci || !lines || !levels) return 0;
+    if (!sci_t() || !lines || !levels) return 0;
     for (int i = 0; i < count; i++) {
-        SendMessageW(g.sci, SCI_SETFOLDLEVEL, (WPARAM)lines[i], (LPARAM)levels[i]);
+        SendMessageW(sci_t(), SCI_SETFOLDLEVEL, (WPARAM)lines[i], (LPARAM)levels[i]);
     }
     return count;
 }
@@ -174,30 +220,30 @@ static inline COLORREF to_colorref(unsigned int c) {
 
 MC_API void mc_sci_style_set(int style, unsigned int fg, unsigned int bg, int bold, int italic,
                              int underline, const char* font_utf8, int font_len, float size_logical_px) {
-    if (!g.sci) return;
+    if (!sci_t()) return;
     std::wstring wfont = mc_w(font_utf8, font_len);
     int size_pt = (int)lroundf(size_logical_px * 0.75f * g.scale);
     if (size_pt < 5) size_pt = 5;
-    SendMessageW(g.sci, SCI_STYLESETFORE, (WPARAM)style, (LPARAM)to_colorref(fg));
-    SendMessageW(g.sci, SCI_STYLESETBACK, (WPARAM)style, (LPARAM)to_colorref(bg));
-    SendMessageW(g.sci, SCI_STYLESETBOLD, (WPARAM)style, (LPARAM)(bold ? 1 : 0));
-    SendMessageW(g.sci, SCI_STYLESETITALIC, (WPARAM)style, (LPARAM)(italic ? 1 : 0));
-    SendMessageW(g.sci, SCI_STYLESETUNDERLINE, (WPARAM)style, (LPARAM)(underline ? 1 : 0));
-    SendMessageW(g.sci, SCI_STYLESETFONT, (WPARAM)style, (LPARAM)wfont.c_str());
-    SendMessageW(g.sci, SCI_STYLESETSIZE, (WPARAM)style, (LPARAM)size_pt);
+    SendMessageW(sci_t(), SCI_STYLESETFORE, (WPARAM)style, (LPARAM)to_colorref(fg));
+    SendMessageW(sci_t(), SCI_STYLESETBACK, (WPARAM)style, (LPARAM)to_colorref(bg));
+    SendMessageW(sci_t(), SCI_STYLESETBOLD, (WPARAM)style, (LPARAM)(bold ? 1 : 0));
+    SendMessageW(sci_t(), SCI_STYLESETITALIC, (WPARAM)style, (LPARAM)(italic ? 1 : 0));
+    SendMessageW(sci_t(), SCI_STYLESETUNDERLINE, (WPARAM)style, (LPARAM)(underline ? 1 : 0));
+    SendMessageW(sci_t(), SCI_STYLESETFONT, (WPARAM)style, (LPARAM)wfont.c_str());
+    SendMessageW(sci_t(), SCI_STYLESETSIZE, (WPARAM)style, (LPARAM)size_pt);
 }
 
 static int sci_search_raw(const char* needle, int nlen, int flags, int from, int to,
                           int* out_start, int* out_end) {
-    if (!g.sci || nlen <= 0) return 0;
+    if (!sci_t() || nlen <= 0) return 0;
     std::string s(needle, (size_t)nlen);
-    SendMessageW(g.sci, SCI_SETSEARCHFLAGS, (WPARAM)flags, 0);
-    SendMessageW(g.sci, SCI_SETTARGETSTART, (WPARAM)from, 0);
-    SendMessageW(g.sci, SCI_SETTARGETEND, (WPARAM)to, 0);
-    LRESULT pos = SendMessageW(g.sci, SCI_SEARCHINTARGET, (WPARAM)nlen, (LPARAM)s.c_str());
+    SendMessageW(sci_t(), SCI_SETSEARCHFLAGS, (WPARAM)flags, 0);
+    SendMessageW(sci_t(), SCI_SETTARGETSTART, (WPARAM)from, 0);
+    SendMessageW(sci_t(), SCI_SETTARGETEND, (WPARAM)to, 0);
+    LRESULT pos = SendMessageW(sci_t(), SCI_SEARCHINTARGET, (WPARAM)nlen, (LPARAM)s.c_str());
     if (pos < 0) return 0;
-    if (out_start) *out_start = (int)SendMessageW(g.sci, SCI_GETTARGETSTART, 0, 0);
-    if (out_end) *out_end = (int)SendMessageW(g.sci, SCI_GETTARGETEND, 0, 0);
+    if (out_start) *out_start = (int)SendMessageW(sci_t(), SCI_GETTARGETSTART, 0, 0);
+    if (out_end) *out_end = (int)SendMessageW(sci_t(), SCI_GETTARGETEND, 0, 0);
     return 1;
 }
 
@@ -210,78 +256,78 @@ MC_API int mc_sci_search(const char* needle, int nlen, int flags, int from, int 
 }
 
 MC_API int mc_sci_replace_target(const char* text, int len) {
-    if (!g.sci) return 0;
+    if (!sci_t()) return 0;
     if (!text) len = 0;
     std::string s(text ? text : "", (size_t)(len > 0 ? len : 0));
-    return (int)SendMessageW(g.sci, SCI_REPLACETARGET, (WPARAM)len, (LPARAM)s.c_str());
+    return (int)SendMessageW(sci_t(), SCI_REPLACETARGET, (WPARAM)len, (LPARAM)s.c_str());
 }
 
 MC_API int mc_sci_replace_one(const char* find, int flen, const char* repl, int rlen, int flags,
                               int from, int to, int* out2) {
-    if (!g.sci || flen <= 0) return 0;
+    if (!sci_t() || flen <= 0) return 0;
     int s0 = 0, e0 = 0;
     if (!sci_search_raw(find, flen, flags, from, to, &s0, &e0)) return 0;
     std::string r(repl ? repl : "", (size_t)(repl && rlen > 0 ? rlen : 0));
-    int n = (int)SendMessageW(g.sci, SCI_REPLACETARGET, (WPARAM)r.size(), (LPARAM)r.c_str());
+    int n = (int)SendMessageW(sci_t(), SCI_REPLACETARGET, (WPARAM)r.size(), (LPARAM)r.c_str());
     if (out2) { out2[0] = s0; out2[1] = s0 + n; }
     return 1;
 }
 
 MC_API int mc_sci_replace_all(const char* find, int flen, const char* repl, int rlen, int flags,
                               int* out_count) {
-    if (!g.sci || flen <= 0) return 0;
+    if (!sci_t() || flen <= 0) return 0;
     std::string f(find, (size_t)flen);
     std::string r(repl ? repl : "", (size_t)(repl && rlen > 0 ? rlen : 0));
     int count = 0;
-    SendMessageW(g.sci, SCI_BEGINUNDOACTION, 0, 0);
-    SendMessageW(g.sci, SCI_SETSEARCHFLAGS, (WPARAM)flags, 0);
-    int end = (int)SendMessageW(g.sci, SCI_GETLENGTH, 0, 0);
+    SendMessageW(sci_t(), SCI_BEGINUNDOACTION, 0, 0);
+    SendMessageW(sci_t(), SCI_SETSEARCHFLAGS, (WPARAM)flags, 0);
+    int end = (int)SendMessageW(sci_t(), SCI_GETLENGTH, 0, 0);
     int pos = 0;
     while (pos <= end) {
-        SendMessageW(g.sci, SCI_SETTARGETSTART, (WPARAM)pos, 0);
-        SendMessageW(g.sci, SCI_SETTARGETEND, (WPARAM)end, 0);
-        LRESULT found = SendMessageW(g.sci, SCI_SEARCHINTARGET, (WPARAM)flen, (LPARAM)f.c_str());
+        SendMessageW(sci_t(), SCI_SETTARGETSTART, (WPARAM)pos, 0);
+        SendMessageW(sci_t(), SCI_SETTARGETEND, (WPARAM)end, 0);
+        LRESULT found = SendMessageW(sci_t(), SCI_SEARCHINTARGET, (WPARAM)flen, (LPARAM)f.c_str());
         if (found < 0) break;
-        int ts = (int)SendMessageW(g.sci, SCI_GETTARGETSTART, 0, 0);
-        int te = (int)SendMessageW(g.sci, SCI_GETTARGETEND, 0, 0);
-        int tlen = (int)SendMessageW(g.sci, SCI_REPLACETARGET, (WPARAM)r.size(), (LPARAM)r.c_str());
+        int ts = (int)SendMessageW(sci_t(), SCI_GETTARGETSTART, 0, 0);
+        int te = (int)SendMessageW(sci_t(), SCI_GETTARGETEND, 0, 0);
+        int tlen = (int)SendMessageW(sci_t(), SCI_REPLACETARGET, (WPARAM)r.size(), (LPARAM)r.c_str());
         count++;
         if (te <= ts) pos = ts + 1;
         else pos = ts + tlen;
-        end = (int)SendMessageW(g.sci, SCI_GETLENGTH, 0, 0);
+        end = (int)SendMessageW(sci_t(), SCI_GETLENGTH, 0, 0);
         if (count > 500000) break;
     }
-    SendMessageW(g.sci, SCI_ENDUNDOACTION, 0, 0);
+    SendMessageW(sci_t(), SCI_ENDUNDOACTION, 0, 0);
     if (out_count) *out_count = count;
     return 1;
 }
 
 MC_API void mc_sci_goto(int line0, int col0) {
-    if (!g.sci) return;
+    if (!sci_t()) return;
     if (line0 < 0) line0 = 0;
     if (col0 < 0) col0 = 0;
-    int base = (int)SendMessageW(g.sci, SCI_POSITIONFROMLINE, (WPARAM)line0, 0);
+    int base = (int)SendMessageW(sci_t(), SCI_POSITIONFROMLINE, (WPARAM)line0, 0);
     int pos = base + col0;
-    SendMessageW(g.sci, SCI_SETSEL, (WPARAM)pos, (LPARAM)pos);
-    SendMessageW(g.sci, SCI_SCROLLCARET, 0, 0);
+    SendMessageW(sci_t(), SCI_SETSEL, (WPARAM)pos, (LPARAM)pos);
+    SendMessageW(sci_t(), SCI_SCROLLCARET, 0, 0);
 }
 
 MC_API void mc_sci_goto_line(int line1) {
-    if (!g.sci) return;
+    if (!sci_t()) return;
     if (line1 < 1) line1 = 1;
-    SendMessageW(g.sci, SCI_GOTOLINE, (WPARAM)(line1 - 1), 0);
+    SendMessageW(sci_t(), SCI_GOTOLINE, (WPARAM)(line1 - 1), 0);
 }
 
 MC_API void mc_sci_get_caret(int* out) {
     if (!out) return;
-    if (!g.sci) { out[0] = 1; out[1] = 1; out[2] = 0; out[3] = 0; return; }
-    int pos = (int)SendMessageW(g.sci, SCI_GETCURRENTPOS, 0, 0);
-    int line = (int)SendMessageW(g.sci, SCI_LINEFROMPOSITION, (WPARAM)pos, 0);
-    int col = (int)SendMessageW(g.sci, SCI_GETCOLUMN, (WPARAM)pos, 0);
+    if (!sci_t()) { out[0] = 1; out[1] = 1; out[2] = 0; out[3] = 0; return; }
+    int pos = (int)SendMessageW(sci_t(), SCI_GETCURRENTPOS, 0, 0);
+    int line = (int)SendMessageW(sci_t(), SCI_LINEFROMPOSITION, (WPARAM)pos, 0);
+    int col = (int)SendMessageW(sci_t(), SCI_GETCOLUMN, (WPARAM)pos, 0);
     out[0] = line + 1;
     out[1] = col + 1;
     out[2] = pos;
-    out[3] = (int)SendMessageW(g.sci, SCI_GETLENGTH, 0, 0);
+    out[3] = (int)SendMessageW(sci_t(), SCI_GETLENGTH, 0, 0);
 }
 
 // ---------------------------------------------------------------------------
