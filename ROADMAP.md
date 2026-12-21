@@ -44,7 +44,6 @@ Not yet in v0.1:
 
 ## v0.5 — Advanced Features
 
-- AI assistant panel
 - GPU kernel explorer, PTX viewer
 - Profiler, SIMD inspector
 - Extensions
