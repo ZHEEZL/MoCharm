@@ -188,6 +188,7 @@ from src.workspace.project import Project, TreeRow
 from src.workspace.search import Match, search_project, find_usages, rename_in_project
 from src.language.index import Symbol, index_project, index_file, index_text, find_symbol, completions, word_at
 from src.language.format import format_mojo
+from src.language.imports import import_diagnostics
 from src.compiler.sdk import Sdk, detect_sdk
 from src.compiler.runner import (
     Job,
@@ -265,6 +266,7 @@ struct App(Movable):
     var tabs: List[Tab]
     var active: Int
     var diags: List[Diag]
+    var import_diags: List[Diag]
     var job: Job
     var job_len: Int
     var last_exe: String
@@ -390,6 +392,7 @@ struct App(Movable):
         self.tabs = List[Tab]()
         self.active = -1
         self.diags = List[Diag]()
+        self.import_diags = List[Diag]()
         self.job = empty_job()
         self.job_len = 0
         self.last_exe = ""
@@ -569,19 +572,46 @@ struct App(Movable):
             scintilla.apply_lex(lx)
             host.sci_target(0)
 
+    def _all_diags(self) -> List[Diag]:
+        # Compiler diagnostics plus import-analysis warnings.
+        var out = List[Diag]()
+        for i in range(len(self.diags)):
+            out.append(self.diags[i].copy())
+        for i in range(len(self.import_diags)):
+            out.append(self.import_diags[i].copy())
+        return out^
+
+    def _refresh_import_diags(mut self) -> None:
+        # Re-check `from x import y` lines of the active buffer against the
+        # project tree; unresolved modules become warnings.
+        if not self.has_tab():
+            self.import_diags = List[Diag]()
+            return
+        var path = self.tabs[self.active].path
+        if path.byte_length() == 0:
+            self.import_diags = List[Diag]()
+            return
+        var root = self.project.root
+        if root.byte_length() == 0:
+            root = dir_name(path)
+        var text = scintilla.get_text()
+        self.import_diags = import_diagnostics(root, path, text)
+
     def _apply_diag_marks(mut self) -> None:
         # Underline diagnostics of the active file in the editor (squiggles).
         if not self.has_tab():
             return
         host.sci_target(0)
+        self._refresh_import_diags()
         var total = scintilla.text_length()
         scintilla.clear_diagnostics(total)
         var path = self.tabs[self.active].path
         if path.byte_length() == 0:
             return
         var lines = scintilla.get_line_count()
-        for i in range(len(self.diags)):
-            var d = self.diags[i].copy()
+        var all = self._all_diags()
+        for i in range(len(all)):
+            var d = all[i].copy()
             if not path_eq(d.path, path):
                 continue
             if d.line < 1 or d.line > lines:
@@ -2104,8 +2134,9 @@ struct App(Movable):
             save_settings(self.settings)
             self.dirty = True
         elif action == A_DIAG:
-            if arg >= 0 and arg < len(self.diags):
-                var d = self.diags[arg].copy()
+            var all_click = self._all_diags()
+            if arg >= 0 and arg < len(all_click):
+                var d = all_click[arg].copy()
                 self.open_path(d.path)
                 host.sci_goto(max(0, d.line - 1), max(0, d.col - 1))
                 host.sci_focus()
@@ -3823,18 +3854,19 @@ struct App(Movable):
             p_tab_names.append("TERMINAL")
             p_tab_names.append("SEARCH")
             var hx = ed_x + 8
+            var all_d = self._all_diags()
             for i in range(4):
                 var lw = c.text_w(p_tab_names[i], 11.5, 600)
                 var item_w = lw + 20
-                if i == 0 and len(self.diags) > 0:
+                if i == 0 and len(all_d) > 0:
                     item_w += 20
                 var hover = self.hot >= 0 and self.mx >= hx and self.mx < hx + item_w and self.my >= py + 4 and self.my < py + PANEL_HEAD_H - 2
                 var is_act = self.bottom_tab == i
                 var col = th.text if is_act else (th.text if hover else th.text_dim)
                 c.text(p_tab_names[i], hx + 10, py + 2, lw + 2, PANEL_HEAD_H - 4, 11.5, 600, col, LEFT | VCENTER)
-                if i == 0 and len(self.diags) > 0:
-                    var errs = count_errors(self.diags)
-                    var bad = errs if errs > 0 else len(self.diags)
+                if i == 0 and len(all_d) > 0:
+                    var errs = count_errors(all_d)
+                    var bad = errs if errs > 0 else len(all_d)
                     var badge = String(bad)
                     var bw = max(16, c.text_w(badge, 10.0, 700) + 8)
                     var bcol = th.error if errs > 0 else th.warning
@@ -3856,14 +3888,15 @@ struct App(Movable):
             var ch_p = ph - PANEL_HEAD_H - 2
             c.clip(ed_x, cy_p, ed_w, ch_p)
             if self.bottom_tab == 0:
-                if len(self.diags) == 0:
+                var all_p = self._all_diags()
+                if len(all_p) == 0:
                     c.text("No problems detected in the open files.", ed_x + 18, cy_p + 12, ed_w - 36, 22, 12.5, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
                 else:
-                    for i in range(len(self.diags)):
+                    for i in range(len(all_p)):
                         var ry = cy_p + i * DIAG_ROW_H
                         if ry + DIAG_ROW_H > cy_p + ch_p:
                             break
-                        var d = self.diags[i].copy()
+                        var d = all_p[i].copy()
                         var hov = self.hot >= 0 and self.mx >= ed_x and self.mx < ed_x + ed_w and self.my >= ry and self.my < ry + DIAG_ROW_H
                         if hov:
                             c.rect(ed_x, ry, ed_w, DIAG_ROW_H, th.hover, 0)
