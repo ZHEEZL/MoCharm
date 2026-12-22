@@ -1,4 +1,4 @@
-// moJoJo native host layer - window, events, Direct2D/DirectWrite replay, popups.
+// moJoJo native host layer - frameless Win32 window, events, Direct2D/DirectWrite replay, popups.
 #include "mc_internal.h"
 
 McState g;
@@ -48,8 +48,6 @@ void mc_push_event(int type, int x, int y, int a, int b, int c, int d, int surfa
     g.evHead = next;
 }
 
-// Tracked modifier state, updated from the keyboard messages as they arrive.
-// GetKeyState reflects the state at drain time and loses fast chords.
 static void mc_track_mods(int vk, bool down) {
     int bit = 0;
     if (vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT) bit = MC_MOD_SHIFT;
@@ -61,8 +59,6 @@ static void mc_track_mods(int vk, bool down) {
 
 int mc_mods_key() {
     int m = g.mods;
-    // Trust the tracked state, but fold in the live state so a chord whose
-    // key-down was swallowed elsewhere (e.g. by the IME) still registers.
     if (GetKeyState(VK_SHIFT) & 0x8000) m |= MC_MOD_SHIFT;
     if (GetKeyState(VK_CONTROL) & 0x8000) m |= MC_MOD_CTRL;
     if (GetKeyState(VK_MENU) & 0x8000) m |= MC_MOD_ALT;
@@ -83,14 +79,23 @@ int mc_logical(int px) {
 }
 
 HWND mc_main_hwnd() { return g.hwnd; }
+HWND mc_active_hwnd() {
+    if (g.welcome && g.welcomeVisible) return g.welcome;
+    return g.hwnd;
+}
 
 bool mc_is_global_shortcut(int vk, int mods) {
-    if (vk == VK_F2 || vk == VK_F3 || vk == VK_F5 || vk == VK_F6 || vk == VK_F7 || vk == VK_F9 || vk == VK_F12) return true;
+    if (vk == VK_F1 || vk == VK_F2 || vk == VK_F3 || vk == VK_F5 || vk == VK_F6 ||
+        vk == VK_F7 || vk == VK_F9 || vk == VK_F12) return true;
+    if ((mods & MC_MOD_ALT) && (vk == VK_RETURN || vk == VK_UP || vk == VK_DOWN)) return true;
+    if ((mods & MC_MOD_CTRL) && (mods & MC_MOD_ALT) && (vk == 'L' || vk == 'S')) return true;
     if (mods & MC_MOD_CTRL) {
+        if ((mods & MC_MOD_SHIFT) && (vk == 'A' || vk == 'K' || vk == 'F' || vk == 'I' || vk == 'S')) return true;
         switch (vk) {
             case 'S': case 'N': case 'O': case 'W': case 'P': case 'B':
             case 'G': case 'H': case 'F': case 'J': case 'T': case 'Q':
-            case 'K': case 'I': case VK_OEM_PERIOD:
+            case 'K': case 'I': case 'E': case 'D':
+            case VK_OEM_PERIOD: case VK_OEM_COMMA: case VK_OEM_2:
             case VK_TAB: case VK_SPACE: case VK_PRIOR: case VK_NEXT:
             case VK_OEM_PLUS: case VK_OEM_MINUS: case VK_ADD: case VK_SUBTRACT:
             case '0':
@@ -129,11 +134,11 @@ static bool family_exists(const wchar_t* name) {
 }
 
 static void choose_families() {
-    const wchar_t* ui[] = {L"Segoe UI Variable Text", L"Segoe UI", L"Tahoma"};
+    const wchar_t* ui[] = {L"Inter", L"Segoe UI Variable Text", L"Segoe UI", L"Tahoma"};
     for (auto* n : ui) {
         if (family_exists(n)) { wcscpy_s(g.uiFamily, n); break; }
     }
-    const wchar_t* mono[] = {L"Cascadia Code", L"JetBrains Mono", L"Cascadia Mono", L"Consolas", L"Courier New"};
+    const wchar_t* mono[] = {L"JetBrains Mono", L"Cascadia Code", L"Cascadia Mono", L"Consolas", L"Courier New"};
     for (auto* n : mono) {
         if (family_exists(n)) { wcscpy_s(g.monoFamily, n); break; }
     }
@@ -145,7 +150,7 @@ struct FmtEntry {
     int weight;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt;
 };
-static FmtEntry g_fmts[96];
+static FmtEntry g_fmts[128];
 static int g_fmtCount = 0;
 
 static IDWriteTextFormat* get_format(int fam, float size, int weight) {
@@ -153,7 +158,7 @@ static IDWriteTextFormat* get_format(int fam, float size, int weight) {
         if (g_fmts[i].fam == fam && g_fmts[i].weight == weight && fabsf(g_fmts[i].size - size) < 0.01f)
             return g_fmts[i].fmt.Get();
     }
-    if (g_fmtCount >= 96) g_fmtCount = 0;
+    if (g_fmtCount >= 128) g_fmtCount = 0;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt;
     HRESULT hr = g.dw->CreateTextFormat(fam == 1 ? g.monoFamily : g.uiFamily, nullptr,
         (DWRITE_FONT_WEIGHT)weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
@@ -214,16 +219,21 @@ static void ensure_rt(int s, HWND hwnd, int pw, int ph) {
         hwnd, D2D1::SizeU((UINT32)pw, (UINT32)ph), D2D1_PRESENT_OPTIONS_NONE);
     Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> rt;
     if (FAILED(g.d2d->CreateHwndRenderTarget(props, hw, &rt)) || !rt) return;
+    rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
     rt->CreateSolidColorBrush(D2D1::ColorF(0xFFFFFFFF), &g.brush[s]);
     g.rt[s] = rt;
 }
 
-static inline void set_brush_color(int s, unsigned int c) {
+static inline D2D1_COLOR_F to_d2d_color(unsigned int c) {
     float a = (float)((c >> 24) & 255) / 255.0f;
     float r = (float)((c >> 16) & 255) / 255.0f;
     float gg = (float)((c >> 8) & 255) / 255.0f;
     float b = (float)(c & 255) / 255.0f;
-    g.brush[s]->SetColor(D2D1::ColorF(r, gg, b, a));
+    return D2D1::ColorF(r, gg, b, a);
+}
+
+static inline void set_brush_color(int s, unsigned int c) {
+    g.brush[s]->SetColor(to_d2d_color(c));
 }
 
 static void replay(int s, HWND hwnd) {
@@ -237,9 +247,7 @@ static void replay(int s, HWND hwnd) {
     McCmdList& L = g.lists[s];
     rt->BeginDraw();
     rt->SetTransform(D2D1::Matrix3x2F::Identity());
-    unsigned int bg = L.bg;
-    rt->Clear(D2D1::ColorF((float)((bg >> 16) & 255) / 255.0f, (float)((bg >> 8) & 255) / 255.0f,
-                           (float)(bg & 255) / 255.0f, 1.0f));
+    rt->Clear(to_d2d_color(L.bg | 0xFF000000u));
     int clipDepth = 0;
     const float pi = 3.14159265358979f;
     for (int i = 0; i < L.count; i++) {
@@ -252,9 +260,30 @@ static void replay(int s, HWND hwnd) {
                 else rt->DrawRoundedRectangle(rr, g.brush[s].Get(), c.p1, g.roundStroke.Get());
                 break;
             }
+            case CMD_GRAD_RECT: {
+                D2D1_GRADIENT_STOP stops[2];
+                stops[0].position = 0.0f;
+                stops[0].color = to_d2d_color(c.color);
+                stops[1].position = 1.0f;
+                stops[1].color = to_d2d_color((unsigned int)c.i0);
+                Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> coll;
+                if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, &coll)) && coll) {
+                    Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> lgb;
+                    float ex = c.i1 ? c.x : (c.x + c.w);
+                    float ey = c.i1 ? (c.y + c.h) : (c.y + c.h);
+                    if (SUCCEEDED(rt->CreateLinearGradientBrush(
+                            D2D1::LinearGradientBrushProperties(D2D1::Point2F(c.x, c.y), D2D1::Point2F(ex, ey)),
+                            coll.Get(), &lgb)) && lgb) {
+                        D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(D2D1::RectF(c.x, c.y, c.x + c.w, c.y + c.h), c.p0, c.p0);
+                        rt->FillRoundedRectangle(rr, lgb.Get());
+                    }
+                }
+                break;
+            }
             case CMD_LINE: {
                 set_brush_color(s, c.color);
-                rt->DrawLine(D2D1::Point2F(c.x, c.y), D2D1::Point2F(c.w, c.h), g.brush[s].Get(), c.p0, g.roundStroke.Get());
+                ID2D1StrokeStyle* st = c.i0 ? g.flatStroke.Get() : g.roundStroke.Get();
+                rt->DrawLine(D2D1::Point2F(c.x, c.y), D2D1::Point2F(c.w, c.h), g.brush[s].Get(), c.p0, st);
                 break;
             }
             case CMD_CIRCLE: {
@@ -395,6 +424,7 @@ struct SCNotify {
 // Popup window
 // ---------------------------------------------------------------------------
 bool g_sciSuppress = false;
+MC_API void mc_popup_hide(void);
 
 static LRESULT CALLBACK popup_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
@@ -423,9 +453,12 @@ static LRESULT CALLBACK popup_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             mc_push_event(EV_MOUSE_UP, mc_logical(GET_X_LPARAM(l)), mc_logical(GET_Y_LPARAM(l)), btn, 1, mc_mods_mouse(w), 0, 1);
             return 0;
         }
-        // Keyboard may land on the popup window (it can hold the foreground
-        // while a dialog is open). Forward it to the same event queue so the
-        // dialog's text field still receives typing.
+        case WM_MOUSEWHEEL: {
+            POINT pt = { (short)GET_X_LPARAM(l), (short)GET_Y_LPARAM(l) };
+            ScreenToClient(h, &pt);
+            mc_push_event(EV_MOUSE_WHEEL, mc_logical(pt.x), mc_logical(pt.y), GET_WHEEL_DELTA_WPARAM(w), mc_mods_mouse(w), 0, 0, 1);
+            return 0;
+        }
         case WM_KEYDOWN: {
             mc_track_mods((int)w, true);
             mc_push_event(EV_KEY_DOWN, 0, 0, (int)w, mc_mods_key(), 0, 0, 0);
@@ -447,8 +480,7 @@ static LRESULT CALLBACK popup_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             mc_track_mods((int)w, false);
             return 0;
         case WM_CHAR: {
-            wchar_t ch = (wchar_t)w;
-            mc_push_event(EV_CHAR, 0, 0, (int)ch, 0, 0, 0, 0);
+            mc_push_event(EV_CHAR, 0, 0, (int)(wchar_t)w, 0, 0, 0, 0);
             return 0;
         }
         case WM_CLOSE: return 0;
@@ -457,10 +489,75 @@ static LRESULT CALLBACK popup_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
 }
 
 // ---------------------------------------------------------------------------
-// Main window
+// Main window (PyCharm-style frameless window with native resize/snap)
 // ---------------------------------------------------------------------------
+static LRESULT handle_nchittest(HWND h, LPARAM l) {
+    POINT pt = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
+    RECT wr{};
+    GetWindowRect(h, &wr);
+    bool zoomed = IsZoomed(h) != FALSE;
+    if (!zoomed) {
+        int b = (int)lroundf(6.0f * g.scale);
+        if (b < 5) b = 5;
+        bool left = pt.x < wr.left + b;
+        bool right = pt.x >= wr.right - b;
+        bool top = pt.y < wr.top + b;
+        bool bottom = pt.y >= wr.bottom - b;
+        if (top && left) return HTTOPLEFT;
+        if (top && right) return HTTOPRIGHT;
+        if (bottom && left) return HTBOTTOMLEFT;
+        if (bottom && right) return HTBOTTOMRIGHT;
+        if (left) return HTLEFT;
+        if (right) return HTRIGHT;
+        if (top) return HTTOP;
+        if (bottom) return HTBOTTOM;
+    }
+    POINT cpt = pt;
+    ScreenToClient(h, &cpt);
+    int lx = mc_logical(cpt.x);
+    int ly = mc_logical(cpt.y);
+    if (g.customFrame && ly >= 0 && ly < g.titleDragH) {
+        for (int i = 0; i < g.titleExclCount; i++) {
+            const RECT& r = g.titleExcl[i];
+            if (lx >= r.left && lx < r.right && ly >= r.top && ly < r.bottom) {
+                return HTCLIENT;
+            }
+        }
+        return HTCAPTION;
+    }
+    return HTCLIENT;
+}
+
 static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
+        case WM_NCCALCSIZE: {
+            if (g.customFrame && w == TRUE) {
+                NCCALCSIZE_PARAMS* p = (NCCALCSIZE_PARAMS*)l;
+                if (IsZoomed(h)) {
+                    HMONITOR mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+                    MONITORINFO mi{};
+                    mi.cbSize = sizeof(mi);
+                    if (GetMonitorInfoW(mon, &mi)) {
+                        p->rgrc[0] = mi.rcWork;
+                    }
+                }
+                return 0;
+            }
+            break;
+        }
+        case WM_NCHITTEST: {
+            if (g.customFrame) {
+                return handle_nchittest(h, l);
+            }
+            break;
+        }
+        case WM_NCLBUTTONDBLCLK: {
+            if (g.customFrame && w == HTCAPTION) {
+                ShowWindow(h, IsZoomed(h) ? SW_RESTORE : SW_MAXIMIZE);
+                return 0;
+            }
+            break;
+        }
         case WM_PAINT: {
             PAINTSTRUCT ps;
             BeginPaint(h, &ps);
@@ -474,8 +571,20 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (dpi == 0) dpi = 96;
             g.scale = (float)dpi / 96.0f;
             if (g.rt[0]) g.rt[0]->SetDpi(96.0f * g.scale, 96.0f * g.scale);
+            if (w == SIZE_MINIMIZED && g.popupVisible) {
+                mc_popup_hide();
+                mc_push_event(EV_DEACTIVATE);
+            }
             mc_push_event(EV_RESIZE, 0, 0, mc_logical((int)LOWORD(l)), mc_logical((int)HIWORD(l)), (int)dpi, 0, 0);
             return 0;
+        }
+        case WM_MOVING:
+        case WM_ENTERSIZEMOVE: {
+            if (g.popupVisible && g.popupMode != 1) {
+                mc_popup_hide();
+                mc_push_event(EV_DEACTIVATE);
+            }
+            break;
         }
         case WM_DPICHANGED: {
             g.scale = (float)HIWORD(w) / 96.0f;
@@ -489,7 +598,13 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             mmi->ptMinTrackSize.y = (LONG)(g.minH * g.scale);
             return 0;
         }
-        case WM_SETCURSOR: SetCursor(cursor_for(g.cursorType)); return TRUE;
+        case WM_SETCURSOR: {
+            if (LOWORD(l) == HTCLIENT) {
+                SetCursor(cursor_for(g.cursorType));
+                return TRUE;
+            }
+            break;
+        }
         case WM_MOUSEMOVE: {
             TRACKMOUSEEVENT tme{};
             tme.cbSize = sizeof(tme);
@@ -538,7 +653,7 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             mc_track_mods(vk, true);
             int mods = mc_mods_key();
             if (vk == VK_F4 && (mods & MC_MOD_ALT)) return DefWindowProcW(h, m, w, l);
-            if (vk == VK_SPACE) return 0;
+            if (vk == VK_SPACE) return DefWindowProcW(h, m, w, l);
             mc_push_event(EV_KEY_DOWN, 0, 0, vk, mods, 0, 0, 0);
             return 0;
         }
@@ -563,7 +678,26 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case WM_SETFOCUS: mc_push_event(EV_FOCUS_IN); return 0;
         case WM_KILLFOCUS: g.mods = 0; mc_push_event(EV_FOCUS_OUT); return 0;
         case WM_ACTIVATE: {
-            if (LOWORD(w) == WA_INACTIVE) { g.mods = 0; mc_push_event(EV_DEACTIVATE); }
+            if (LOWORD(w) == WA_INACTIVE) {
+                g.mods = 0;
+                HWND next = (HWND)l;
+                if (next != g.popup && next != g.welcome && next != g.hwnd) {
+                    if (g.popupVisible && g.popupMode != 1) {
+                        mc_popup_hide();
+                    }
+                    mc_push_event(EV_DEACTIVATE);
+                }
+            }
+            return 0;
+        }
+        case WM_ACTIVATEAPP: {
+            if (w == FALSE) {
+                g.mods = 0;
+                if (g.popupVisible && g.popupMode != 1) {
+                    mc_popup_hide();
+                }
+                mc_push_event(EV_DEACTIVATE);
+            }
             return 0;
         }
         case WM_NOTIFY: {
@@ -573,20 +707,19 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 SCNotify* sc = (SCNotify*)l;
                 int code = (int)nh->code;
                 if (code == SCIN_CHARADDED) {
-                    // SCN_CHARADDED does not fill in sc->position; the caret is
-                    // already past the new character, so its position is pos-1.
-                    int cpos = (int)SendMessageW(nh->hwndFrom, 2008, 0, 0) - 1;  // SCI_GETCURRENTPOS
+                    int cpos = (int)SendMessageW(nh->hwndFrom, 2008, 0, 0) - 1;
                     mc_push_event(EV_SCI, 0, 0, code, cpos, sc->ch, sc->characterSource);
                 } else if (code == SCIN_MODIFIED) {
                     if (sc->modificationType & 0x3)
                         mc_push_event(EV_SCI, 0, 0, code, (int)sc->position, sc->modificationType, (int)sc->linesAdded);
                 } else if (code == SCIN_UPDATEUI) {
-                    mc_push_event(EV_SCI, 0, 0, code, 0, sc->updated, 0);
+                    mc_push_event(EV_SCI, 0, 0, code, 0, (int)sc->updated, 0);
                 } else if (code == SCIN_MARGINCLICK) {
-                    // position = click position, margin = margin number (2 = folding)
                     mc_push_event(EV_SCI, 0, 0, code, (int)sc->position, sc->margin, 0);
+                } else if (code == SCIN_DWELLSTART || code == SCIN_DWELLEND) {
+                    mc_push_event(EV_SCI, mc_logical(sc->x), mc_logical(sc->y), code, (int)sc->position, 0, 0);
                 } else {
-                    mc_push_event(EV_SCI, 0, 0, code, (int)sc->position, sc->ch, sc->updated);
+                    mc_push_event(EV_SCI, 0, 0, code, (int)sc->position, sc->ch, (int)sc->updated);
                 }
                 return 0;
             }
@@ -603,7 +736,7 @@ static LRESULT CALLBACK main_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
 }
 
 // ---------------------------------------------------------------------------
-// Welcome window (separate top-level window, surface 2)
+// Welcome window (surface 2)
 // ---------------------------------------------------------------------------
 static LRESULT CALLBACK welcome_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
@@ -650,6 +783,12 @@ static LRESULT CALLBACK welcome_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             mc_push_event(EV_MOUSE_UP, mc_logical(GET_X_LPARAM(l)), mc_logical(GET_Y_LPARAM(l)), 0, 1, mc_mods_mouse(w), 0, 2);
             return 0;
         }
+        case WM_MOUSEWHEEL: {
+            POINT pt = { (short)GET_X_LPARAM(l), (short)GET_Y_LPARAM(l) };
+            ScreenToClient(h, &pt);
+            mc_push_event(EV_MOUSE_WHEEL, mc_logical(pt.x), mc_logical(pt.y), GET_WHEEL_DELTA_WPARAM(w), mc_mods_mouse(w), 0, 0, 2);
+            return 0;
+        }
         case WM_KEYDOWN: {
             mc_track_mods((int)w, true);
             mc_push_event(EV_KEY_DOWN, 0, 0, (int)w, mc_mods_key(), 0, 0, 2);
@@ -665,7 +804,6 @@ static LRESULT CALLBACK welcome_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         }
         case WM_CLOSE: {
-            // Closing the welcome window exits the app (nothing else is open).
             mc_push_event(EV_QUIT, 0, 0, 0, 0, 0, 0, 2);
             return 0;
         }
@@ -674,14 +812,31 @@ static LRESULT CALLBACK welcome_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 
-void mc_apply_dark_title() {
-    if (!g.hwnd) return;
+static COLORREF argb_to_colorref(unsigned int c) {
+    return RGB((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF);
+}
+
+static void apply_dwm_attrs(HWND hwnd) {
+    if (!hwnd) return;
     BOOL dark = g.darkTitle ? TRUE : FALSE;
-    DwmSetWindowAttribute(g.hwnd, 20, &dark, sizeof(dark));
-    DwmSetWindowAttribute(g.hwnd, 19, &dark, sizeof(dark));
-    if (g.welcome) {
-        DwmSetWindowAttribute(g.welcome, 20, &dark, sizeof(dark));
-        DwmSetWindowAttribute(g.welcome, 19, &dark, sizeof(dark));
+    DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark)); // DWMWA_USE_IMMERSIVE_DARK_MODE
+    DwmSetWindowAttribute(hwnd, 19, &dark, sizeof(dark));
+    DWORD corner = 2; // DWMWCP_ROUND (Windows 11)
+    DwmSetWindowAttribute(hwnd, 33, &corner, sizeof(corner));
+    COLORREF cap = argb_to_colorref(g.frameBg);
+    COLORREF brd = argb_to_colorref(g.frameBorder);
+    COLORREF txt = argb_to_colorref(g.frameText);
+    DwmSetWindowAttribute(hwnd, 35, &cap, sizeof(cap)); // DWMWA_CAPTION_COLOR
+    DwmSetWindowAttribute(hwnd, 34, &brd, sizeof(brd)); // DWMWA_BORDER_COLOR
+    DwmSetWindowAttribute(hwnd, 36, &txt, sizeof(txt)); // DWMWA_TEXT_COLOR
+}
+
+void mc_apply_dark_title() {
+    apply_dwm_attrs(g.hwnd);
+    apply_dwm_attrs(g.welcome);
+    if (g.popup) {
+        DWORD corner = 2;
+        DwmSetWindowAttribute(g.popup, 33, &corner, sizeof(corner));
     }
 }
 
@@ -697,10 +852,21 @@ static void pump_messages() {
         } else if (msg.message == WM_KEYUP || msg.message == WM_SYSKEYUP) {
             mc_track_mods((int)msg.wParam, false);
         }
-        if ((msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) && msg.hwnd != g.hwnd) {
+        if ((msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) &&
+            msg.hwnd != g.hwnd && msg.hwnd != g.welcome) {
+            int vk = (int)msg.wParam;
             int mods = mc_mods_key();
-            if (mc_is_global_shortcut((int)msg.wParam, mods)) {
-                mc_push_event(EV_KEY_DOWN, 0, 0, (int)msg.wParam, mods, 1, 0, 0);
+            if (g.popupVisible && g.popupMode == 2 &&
+                (vk == VK_UP || vk == VK_DOWN || vk == VK_RETURN || vk == VK_TAB || vk == VK_ESCAPE)) {
+                mc_push_event(EV_KEY_DOWN, 0, 0, vk, mods, 1, 0, 0);
+                continue;
+            }
+            if (g.popupVisible && g.popupMode == 0 && vk == VK_ESCAPE) {
+                mc_push_event(EV_KEY_DOWN, 0, 0, vk, mods, 1, 0, 0);
+                continue;
+            }
+            if (mc_is_global_shortcut(vk, mods)) {
+                mc_push_event(EV_KEY_DOWN, 0, 0, vk, mods, 1, 0, 0);
                 continue;
             }
         }
@@ -739,6 +905,10 @@ MC_API int mc_init(void) {
         D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
         D2D1_LINE_JOIN_ROUND, 10.0f, D2D1_DASH_STYLE_SOLID, 0.0f);
     g.d2d->CreateStrokeStyle(sp, nullptr, 0, &g.roundStroke);
+    D2D1_STROKE_STYLE_PROPERTIES fp = D2D1::StrokeStyleProperties(
+        D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT,
+        D2D1_LINE_JOIN_MITER, 10.0f, D2D1_DASH_STYLE_SOLID, 0.0f);
+    g.d2d->CreateStrokeStyle(fp, nullptr, 0, &g.flatStroke);
     choose_families();
 
     WNDCLASSEXW wc{};
@@ -752,13 +922,14 @@ MC_API int mc_init(void) {
 
     WNDCLASSEXW wc2{};
     wc2.cbSize = sizeof(wc2);
+    wc2.style = CS_DROPSHADOW;
     wc2.lpfnWndProc = popup_proc;
     wc2.hInstance = g.hinst;
     wc2.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc2.lpszClassName = L"moJoJoPopupWindow";
     if (!RegisterClassExW(&wc2)) return 0;
 
-    g.popup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, L"moJoJoPopupWindow", L"",
+    g.popup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"moJoJoPopupWindow", L"",
                               WS_POPUP | WS_CLIPCHILDREN, 0, 0, 100, 100, nullptr, nullptr, g.hinst, nullptr);
 
     WNDCLASSEXW wc3{};
@@ -773,7 +944,6 @@ MC_API int mc_init(void) {
     return 1;
 }
 
-// Create the separate welcome window (shown when no project is open).
 MC_API int mc_welcome_create(const char* title, int title_len, int wlogical, int hlogical) {
     if (!g.hinst || g.welcome) return 0;
     HMODULE u32 = GetModuleHandleW(L"user32.dll");
@@ -782,7 +952,7 @@ MC_API int mc_welcome_create(const char* title, int title_len, int wlogical, int
     UINT dpi = getDpiForSystem ? getDpiForSystem() : 96;
     if (dpi == 0) dpi = 96;
     g.scale = (float)dpi / 96.0f;
-    DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
     RECT rc = {0, 0, (LONG)(wlogical * g.scale), (LONG)(hlogical * g.scale)};
     typedef BOOL(WINAPI * AdjustForDpiFn)(LPRECT, DWORD, BOOL, DWORD, UINT);
     auto adjustForDpi = (AdjustForDpiFn)GetProcAddress(u32, "AdjustWindowRectExForDpi");
@@ -802,9 +972,9 @@ MC_API int mc_welcome_create(const char* title, int title_len, int wlogical, int
     g.welcome = CreateWindowExW(0, L"moJoJoWelcomeWindow", wt.c_str(), style, x, y, ww, wh,
                                 nullptr, nullptr, g.hinst, nullptr);
     if (!g.welcome) return 0;
-    BOOL dark = g.darkTitle ? TRUE : FALSE;
-    DwmSetWindowAttribute(g.welcome, 20, &dark, sizeof(dark));
-    DwmSetWindowAttribute(g.welcome, 19, &dark, sizeof(dark));
+    if (g.iconBig) SendMessageW(g.welcome, WM_SETICON, ICON_BIG, (LPARAM)g.iconBig);
+    if (g.iconSmall) SendMessageW(g.welcome, WM_SETICON, ICON_SMALL, (LPARAM)g.iconSmall);
+    apply_dwm_attrs(g.welcome);
     return 1;
 }
 
@@ -850,15 +1020,11 @@ MC_API int mc_window_create(const char* title, int title_len, int wlogical, int 
     if (dpi == 0) dpi = 96;
     g.scale = (float)dpi / 96.0f;
     DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
-    RECT rc = {0, 0, (LONG)(wlogical * g.scale), (LONG)(hlogical * g.scale)};
-    typedef BOOL(WINAPI * AdjustForDpiFn)(LPRECT, DWORD, BOOL, DWORD, UINT);
-    auto adjustForDpi = (AdjustForDpiFn)GetProcAddress(u32, "AdjustWindowRectExForDpi");
-    if (adjustForDpi) adjustForDpi(&rc, style, FALSE, 0, dpi);
-    else AdjustWindowRect(&rc, style, FALSE);
+    int ww = (int)lroundf((float)wlogical * g.scale);
+    int wh = (int)lroundf((float)hlogical * g.scale);
     int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
     RECT work = {0, 0, sw, sh};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    int ww = rc.right - rc.left, wh = rc.bottom - rc.top;
     int maxw = work.right - work.left, maxh = work.bottom - work.top;
     if (ww > maxw) ww = maxw;
     if (wh > maxh) wh = maxh;
@@ -869,11 +1035,36 @@ MC_API int mc_window_create(const char* title, int title_len, int wlogical, int 
     g.hwnd = CreateWindowExW(0, L"moJoJoMainWindow", wt.c_str(), style, x, y, ww, wh,
                              nullptr, nullptr, g.hinst, nullptr);
     if (!g.hwnd) return 0;
+    if (g.customFrame) {
+        // Keep a thin 1px DWM shadow frame around the frameless window.
+        MARGINS margins = {0, 0, 0, 1};
+        DwmExtendFrameIntoClientArea(g.hwnd, &margins);
+        SetWindowPos(g.hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
     mc_apply_dark_title();
-    // Shown only when a project is opened; the welcome window is the entry point.
     ShowWindow(g.hwnd, SW_HIDE);
     UpdateWindow(g.hwnd);
     return 1;
+}
+
+MC_API void mc_set_frame_colors(unsigned int bg, unsigned int border, unsigned int text) {
+    g.frameBg = bg;
+    g.frameBorder = border;
+    g.frameText = text;
+    mc_apply_dark_title();
+}
+
+MC_API void mc_set_header_bar(int drag_h) {
+    g.titleDragH = drag_h;
+}
+
+MC_API void mc_header_reset(void) {
+    g.titleExclCount = 0;
+}
+
+MC_API void mc_header_exclude(int x, int y, int w, int h) {
+    if (g.titleExclCount >= MC_HDR_RECT_MAX) return;
+    g.titleExcl[g.titleExclCount++] = { x, y, x + w, y + h };
 }
 
 MC_API void mc_show_window(void) {
@@ -945,7 +1136,6 @@ MC_API void mc_set_cursor(int type) {
 }
 
 MC_API void mc_focus_main(void) {
-    // Focus the window that is actually on screen (welcome or main).
     if (g.welcome && g.welcomeVisible) SetFocus(g.welcome);
     else if (g.hwnd) SetFocus(g.hwnd);
 }
@@ -1000,7 +1190,7 @@ MC_API int mc_next_event(int* out) {
 
 MC_API void mc_set_animating(int on) {
     if (!g.hwnd) return;
-    if (on && !g.animating) SetTimer(g.hwnd, 1, 15, nullptr);
+    if (on && !g.animating) SetTimer(g.hwnd, 1, 16, nullptr);
     else if (!on && g.animating) KillTimer(g.hwnd, 1);
     g.animating = on != 0;
 }
@@ -1008,22 +1198,40 @@ MC_API void mc_set_animating(int on) {
 // ---------------------------------------------------------------------------
 // Exported: popup surface
 // ---------------------------------------------------------------------------
-MC_API void mc_popup_show(int x, int y, int w, int h) {
+MC_API void mc_popup_show_ex(int x, int y, int w, int h, int capture) {
     if (!g.popup || !g.hwnd) return;
+    HWND owner = mc_active_hwnd();
+    if (!owner || !IsWindowVisible(owner) || IsIconic(owner)) return;
+    HWND fg = GetForegroundWindow();
+    if (fg && fg != owner && fg != g.hwnd && fg != g.welcome && fg != g.popup &&
+        GetAncestor(fg, GA_ROOT) != owner) {
+        return;
+    }
+    SetWindowLongPtrW(g.popup, GWLP_HWNDPARENT, (LONG_PTR)owner);
     POINT pt = { (LONG)lroundf((float)x * g.scale), (LONG)lroundf((float)y * g.scale) };
-    // The popup belongs to whichever top-level window is currently visible.
-    HWND owner = (g.welcome && g.welcomeVisible) ? g.welcome : g.hwnd;
     ClientToScreen(owner, &pt);
     int pw = (int)lroundf((float)w * g.scale), ph = (int)lroundf((float)h * g.scale);
     if (pw < 1) pw = 1;
     if (ph < 1) ph = 1;
-    SetWindowPos(g.popup, HWND_TOPMOST, pt.x, pt.y, pw, ph, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    SetWindowPos(g.popup, HWND_TOP, pt.x, pt.y, pw, ph, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     g.popupVisible = true;
-    if (!g.popupCaptured) {
-        SetCapture(g.popup);
-        g.popupCaptured = true;
+    g.popupMode = capture;
+    if (capture == 1) {
+        if (!g.popupCaptured) {
+            SetCapture(g.popup);
+            g.popupCaptured = true;
+        }
+    } else {
+        if (g.popupCaptured) {
+            if (GetCapture() == g.popup) ReleaseCapture();
+            g.popupCaptured = false;
+        }
     }
     InvalidateRect(g.popup, nullptr, FALSE);
+}
+
+MC_API void mc_popup_show(int x, int y, int w, int h) {
+    mc_popup_show_ex(x, y, w, h, 1);
 }
 
 MC_API void mc_popup_hide(void) {
@@ -1035,6 +1243,7 @@ MC_API void mc_popup_hide(void) {
         ShowWindow(g.popup, SW_HIDE);
     }
     g.popupVisible = false;
+    g.popupMode = 0;
 }
 
 MC_API int mc_popup_is_visible(void) {
@@ -1090,6 +1299,20 @@ MC_API void mc_draw_rect(int s, float x, float y, float w, float h, unsigned int
     c.x = x; c.y = y; c.w = w; c.h = h;
     c.p0 = radius; c.p1 = stroke;
     c.color = color;
+    L.cmds[L.count++] = c;
+}
+
+MC_API void mc_draw_grad_rect(int s, float x, float y, float w, float h, unsigned int c0, unsigned int c1, float radius, int vertical) {
+    if (s < 0 || s > 2) return;
+    McCmdList& L = g.lists[s];
+    if (L.count >= MC_CMD_MAX) return;
+    McCmd c{};
+    c.type = CMD_GRAD_RECT;
+    c.x = x; c.y = y; c.w = w; c.h = h;
+    c.p0 = radius;
+    c.color = c0;
+    c.i0 = (int)c1;
+    c.i1 = vertical;
     L.cmds[L.count++] = c;
 }
 

@@ -69,6 +69,20 @@ def detect_sdk(settings_sdk: String) -> Sdk:
         s = _check_file(w)
         if s.found:
             return s
+    # Check moJoJo auto-installed SDK locations (%LOCALAPPDATA%\moJoJo\sdk, %APPDATA%\moJoJo\sdk, Pixi)
+    var local_app = host.getenv("LOCALAPPDATA")
+    if local_app.byte_length() > 0:
+        s = _resolve(join(join(local_app, "moJoJo"), "sdk"))
+        if s.found:
+            return s
+    s = _resolve(join(host.fs_config_dir(), "sdk"))
+    if s.found:
+        return s
+    var user_prof = host.getenv("USERPROFILE")
+    if user_prof.byte_length() > 0:
+        s = _resolve(join(join(user_prof, ".pixi"), "bin"))
+        if s.found:
+            return s
     # Development fallback used on the author's machine; override in Settings.
     s = _check_file("D:\\projects\\mojo\\windows\\out\\opt\\mojo.cmd")
     if s.found:

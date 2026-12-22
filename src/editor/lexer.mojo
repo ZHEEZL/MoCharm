@@ -49,8 +49,7 @@ def _indent_of(line: String) -> Int:
 
 
 def compute_fold_levels(text: String) -> Tuple[List[Int32], List[Int32]]:
-    # Indentation-based folding: a line opens a block when the next non-blank
-    # line is indented deeper. The block header gets SC_FOLDLEVELHEADERFLAG.
+    """Indentation-based folding: header when next non-blank line indents deeper."""
     var lines = split_lines(text)
     var n = len(lines)
     var nums = List[Int32]()
@@ -64,7 +63,6 @@ def compute_fold_levels(text: String) -> Tuple[List[Int32], List[Int32]]:
         var ind = _indent_of(ln)
         indents.append(Int32(ind))
         blank.append(ind >= ln.byte_length())
-    # stack of indents of the currently open blocks
     var stack = List[Int32]()
     for k in range(n):
         var v = FOLD_BASE + len(stack)
@@ -92,7 +90,7 @@ def _add(
     length: Int,
     style: Int,
 ) -> None:
-    if length <= 0:
+    if length <= 0 or style == ST_DEFAULT:
         return
     var n = len(starts)
     if n > 0 and Int(styles[n - 1]) == style and Int(starts[n - 1]) + Int(lengths[n - 1]) == start:
@@ -128,7 +126,6 @@ def _is_operator(c: Int) -> Bool:
 
 
 def _expect_for(word: String) -> Int:
-    # 1 = function name follows, 2 = type name follows, 0 = none
     if word == "def" or word == "fn":
         return 1
     if word == "struct" or word == "trait" or word == "alias" or word == "enum":
@@ -137,9 +134,9 @@ def _expect_for(word: String) -> Int:
 
 
 def _is_keyword(word: String) -> Bool:
-    if word == "def" or word == "fn" or word == "struct" or word == "trait":
+    if word == "def" or word == "fn" or word == "struct" or word == "trait" or word == "enum":
         return True
-    if word == "alias" or word == "var" or word == "let" or word == "ref":
+    if word == "alias" or word == "var" or word == "let" or word == "ref" or word == "read":
         return True
     if word == "mut" or word == "owned" or word == "out" or word == "inout" or word == "borrowed":
         return True
@@ -156,6 +153,8 @@ def _is_keyword(word: String) -> Bool:
     if word == "not" or word == "is" or word == "True" or word == "False" or word == "None":
         return True
     if word == "where" or word == "requires" or word == "parallelize" or word == "capturing":
+        return True
+    if word == "match" or word == "case" or word == "deinit" or word == "copy":
         return True
     return False
 
@@ -177,7 +176,15 @@ def _is_builtin_type(word: String) -> Bool:
         return True
     if word == "Coroutine" or word == "PythonObject" or word == "Byte" or word == "Bytes":
         return True
+    if word == "Copyable" or word == "Movable" or word == "ImplicitlyCopyable" or word == "Stringable":
+        return True
+    if word == "Writable" or word == "TrivialRegisterPassable" or word == "Sized":
+        return True
     return False
+
+
+def _is_str_prefix(c: Int) -> Bool:
+    return c == 102 or c == 70 or c == 114 or c == 82 or c == 98 or c == 66 or c == 117 or c == 85
 
 
 def lex(text: String) -> LexResult:
@@ -211,16 +218,23 @@ def lex(text: String) -> LexResult:
             at_line_start = False
             expect = 0
             continue
-        if c == 34 or c == 39:  # string
-            var quote = c
-            var triple = i + 2 < n and Int(p[i + 1]) == quote and Int(p[i + 2]) == quote
-            var j = i + 1
-            if triple:
-                j = i + 3
+        # Prefixed string literals: f"...", r"...", b"...", fr"..."
+        var str_off = 0
+        if _is_str_prefix(c) and i + 1 < n:
+            var n1 = Int(p[i + 1])
+            if n1 == 34 or n1 == 39:
+                str_off = 1
+            elif _is_str_prefix(n1) and i + 2 < n and (Int(p[i + 2]) == 34 or Int(p[i + 2]) == 39):
+                str_off = 2
+        if c == 34 or c == 39 or str_off > 0:
+            var qs = i + str_off
+            var quote = Int(p[qs])
+            var triple = qs + 2 < n and Int(p[qs + 1]) == quote and Int(p[qs + 2]) == quote
+            var j = qs + (3 if triple else 1)
             var closed = False
             while j < n and not closed:
                 var d = Int(p[j])
-                if d == 92 and j + 1 < n:  # backslash escape
+                if d == 92 and j + 1 < n:
                     j += 2
                     continue
                 if triple:
@@ -277,10 +291,8 @@ def lex(text: String) -> LexResult:
             var next_expect = 0
             if expect == 1:
                 style = ST_FUNC
-                expect = 0
             elif expect == 2:
                 style = ST_TYPE
-                expect = 0
             elif word == "self" or word == "Self":
                 style = ST_SELF
             elif _is_keyword(word):
@@ -300,7 +312,6 @@ def lex(text: String) -> LexResult:
         if _is_operator(c):
             var j = i + 1
             if j < n and _is_operator(Int(p[j])):
-                # keep compound operators together (==, <=, ->, etc.)
                 if Int(p[j]) != 58 and c != 58:
                     j += 1
             _add(starts, lengths, styles, i, j - i, ST_OPERATOR)
@@ -308,8 +319,8 @@ def lex(text: String) -> LexResult:
             at_line_start = False
             expect = 0
             continue
-        # other punctuation
         at_line_start = False
+        expect = 0
         i += 1
 
     return LexResult(starts^, lengths^, styles^, line_count)

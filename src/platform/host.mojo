@@ -36,6 +36,8 @@ comptime SCIN_SAVEPOINTLEFT = 2003
 comptime SCIN_UPDATEUI = 2007
 comptime SCIN_MODIFIED = 2008
 comptime SCIN_MARGINCLICK = 2010
+comptime SCIN_DWELLSTART = 2016
+comptime SCIN_DWELLEND = 2017
 
 # --- text alignment flags --------------------------------------------------
 comptime TA_CENTER = 1
@@ -83,7 +85,10 @@ comptime VK_F6 = 117
 comptime VK_F7 = 118
 comptime VK_F9 = 120
 comptime VK_OEM_PLUS = 187
+comptime VK_OEM_COMMA = 188
 comptime VK_OEM_MINUS = 189
+comptime VK_OEM_PERIOD = 190
+comptime VK_OEM_2 = 191
 
 
 # --- lifecycle -------------------------------------------------------------
@@ -139,6 +144,22 @@ def set_title(title: String):
 
 def set_dark_title(dark: Bool):
     external_call["mc_set_dark_title", NoneType](Int32(1) if dark else Int32(0))
+
+
+def set_frame_colors(bg: UInt32, border: UInt32, text: UInt32):
+    external_call["mc_set_frame_colors", NoneType](bg, border, text)
+
+
+def set_header_bar(drag_h: Int):
+    external_call["mc_set_header_bar", NoneType](Int32(drag_h))
+
+
+def header_reset():
+    external_call["mc_header_reset", NoneType]()
+
+
+def header_exclude(x: Int, y: Int, w: Int, h: Int):
+    external_call["mc_header_exclude", NoneType](Int32(x), Int32(y), Int32(w), Int32(h))
 
 
 def set_min_size(w: Int, h: Int):
@@ -210,6 +231,18 @@ def popup_show(x: Int, y: Int, w: Int, h: Int):
     external_call["mc_popup_show", NoneType](Int32(x), Int32(y), Int32(w), Int32(h))
 
 
+def popup_show_ex(x: Int, y: Int, w: Int, h: Int, capture: Bool):
+    external_call["mc_popup_show_ex", NoneType](
+        Int32(x), Int32(y), Int32(w), Int32(h), Int32(1) if capture else Int32(0)
+    )
+
+
+def popup_show_mode(x: Int, y: Int, w: Int, h: Int, mode: Int):
+    external_call["mc_popup_show_ex", NoneType](
+        Int32(x), Int32(y), Int32(w), Int32(h), Int32(mode)
+    )
+
+
 def popup_hide():
     external_call["mc_popup_hide", NoneType]()
 
@@ -240,6 +273,22 @@ def draw_rect(
 ):
     external_call["mc_draw_rect", NoneType](
         Int32(s), x, y, w, h, color, radius, stroke
+    )
+
+
+def draw_grad_rect(
+    s: Int,
+    x: Float32,
+    y: Float32,
+    w: Float32,
+    h: Float32,
+    c0: UInt32,
+    c1: UInt32,
+    radius: Float32,
+    vertical: Bool = False,
+):
+    external_call["mc_draw_grad_rect", NoneType](
+        Int32(s), x, y, w, h, c0, c1, radius, Int32(1) if vertical else Int32(0)
     )
 
 
@@ -429,6 +478,16 @@ def sci_set_fold_levels(lines: List[Int32], levels: List[Int32], count: Int):
     )
 
 
+def sci_eol_annot(line0: Int, text: String, style: Int):
+    external_call["mc_sci_eol_annot", NoneType](
+        Int32(line0), text.unsafe_ptr(), Int32(text.byte_length()), Int32(style)
+    )
+
+
+def sci_eol_annot_clear():
+    external_call["mc_sci_eol_annot_clear", NoneType]()
+
+
 def sci_style_set(
     style: Int,
     fg: UInt32,
@@ -526,11 +585,43 @@ def sci_get_caret(buf: List[Int32]):
     external_call["mc_sci_get_caret", NoneType](buf.unsafe_ptr())
 
 
+def sci_caret_xy(buf: List[Int32]):
+    external_call["mc_sci_caret_xy", NoneType](buf.unsafe_ptr())
+
+
+def sci_scroll_info(buf: List[Int32]):
+    external_call["mc_sci_scroll_info", NoneType](buf.unsafe_ptr())
+
+
+def sci_set_scroll(first_line: Int, x_offset: Int):
+    external_call["mc_sci_set_scroll", NoneType](Int32(first_line), Int32(x_offset))
+
+
+def sci_get_line(line0: Int, buf: List[Byte]) -> String:
+    var n = Int(external_call["mc_sci_get_line", Int32](Int32(line0), buf.unsafe_ptr(), Int32(len(buf))))
+    if n <= 0:
+        return String()
+    return String(unsafe_from_utf8=Span(unsafe_ptr=buf.unsafe_ptr(), length=n))
+
+
 # --- processes -------------------------------------------------------------
 def term_start(cwd: String, cols: Int, rows: Int) -> Bool:
     return (
         external_call["mc_term_start", Int32](
             cwd.unsafe_ptr(), Int32(cwd.byte_length()), Int32(cols), Int32(rows)
+        )
+        != 0
+    )
+
+
+def term_start_ex(cwd: String, cols: Int, rows: Int, shell_kind: Int) -> Bool:
+    return (
+        external_call["mc_term_start_ex", Int32](
+            cwd.unsafe_ptr(),
+            Int32(cwd.byte_length()),
+            Int32(cols),
+            Int32(rows),
+            Int32(shell_kind),
         )
         != 0
     )
@@ -798,6 +889,34 @@ def get_cwd() -> String:
     if n <= 0:
         return String()
     return String(unsafe_from_utf8=Span(unsafe_ptr=buf.unsafe_ptr(), length=n))
+
+
+def get_exe_dir() -> String:
+    var buf = List[Byte](length=1024, fill=0)
+    var n = Int(external_call["mc_get_exe_dir", Int32](buf.unsafe_ptr(), Int32(len(buf))))
+    if n <= 0:
+        return String()
+    return String(unsafe_from_utf8=Span(unsafe_ptr=buf.unsafe_ptr(), length=n))
+
+
+def proc_run_sync(cmdline: String, cwd: String, timeout_ms: Int = 4000) -> Tuple[Int, String]:
+    var cap = 256 * 1024
+    var buf = List[Byte](length=cap, fill=0)
+    var code = Int(
+        external_call["mc_proc_run_sync", Int32](
+            cmdline.unsafe_ptr(),
+            Int32(cmdline.byte_length()),
+            cwd.unsafe_ptr(),
+            Int32(cwd.byte_length()),
+            buf.unsafe_ptr(),
+            Int32(cap),
+            Int32(timeout_ms),
+        )
+    )
+    var n = 0
+    while n < cap and buf[n] != 0:
+        n += 1
+    return (code, String(unsafe_from_utf8=Span(unsafe_ptr=buf.unsafe_ptr(), length=n)))
 
 
 def arg_count() -> Int:

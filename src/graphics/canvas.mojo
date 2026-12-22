@@ -64,6 +64,39 @@ struct Canvas:
             Float32(stroke),
         )
 
+    def grad_rect(
+        self,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        c0: UInt32,
+        c1: UInt32,
+        radius: Int = 0,
+        vertical: Bool = False,
+    ) -> None:
+        if w <= 0 or h <= 0:
+            return
+        host.draw_grad_rect(
+            self.surf,
+            Float32(x),
+            Float32(y),
+            Float32(w),
+            Float32(h),
+            c0,
+            c1,
+            Float32(radius),
+            vertical,
+        )
+
+    def line_f(
+        self, x1: Float32, y1: Float32, x2: Float32, y2: Float32, color: UInt32, width: Float32 = 1.25
+    ) -> None:
+        host.draw_line(self.surf, x1, y1, x2, y2, color, width)
+
+    def circle_f(self, cx: Float32, cy: Float32, r: Float32, color: UInt32, stroke: Float32 = 0.0) -> None:
+        host.draw_circle(self.surf, cx, cy, r, color, stroke)
+
     def outline(self, x: Int, y: Int, w: Int, h: Int, color: UInt32, radius: Int = 0) -> None:
         if w <= 0 or h <= 0:
             return

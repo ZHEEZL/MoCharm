@@ -2,10 +2,11 @@
 # against the real Scintilla.h. Fails on any mismatch or unknown name.
 # Usage: powershell -File scripts\verify_scintilla_consts.ps1
 param(
-    [string]$Header = 'D:\projects\moJoJo\build\Scintilla.h'
+    [string]$Header = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+if (-not $Header) { $Header = Join-Path $root 'build\Scintilla.h' }
 if (-not (Test-Path $Header)) {
     $url = 'https://raw.githubusercontent.com/mirror/scintilla/master/include/Scintilla.h'
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Header) | Out-Null

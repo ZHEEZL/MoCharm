@@ -8,6 +8,8 @@ comptime JOB_RUN_FILE = 1
 comptime JOB_BUILD = 2
 comptime JOB_RUN_EXE = 3
 comptime JOB_CLONE = 4
+comptime JOB_EMIT = 5
+comptime JOB_INSTALL_SDK = 6
 
 
 @fieldwise_init
@@ -107,8 +109,35 @@ def check_command(sdk_cmd: String, file_path: String) -> String:
     )
 
 
+def emit_command(sdk_cmd: String, file_path: String, out_path: String, is_asm: Bool) -> String:
+    var mode = "asm" if is_asm else "llvm"
+    return (
+        "chcp 65001>nul & " + quote(sdk_cmd) + " build " + quote(file_path)
+        + " --emit " + mode + " --diagnostic-format json -O2 -o " + quote(out_path)
+    )
+
+
 def clone_command(url: String, target: String) -> String:
     return "chcp 65001>nul & git clone -- " + quote(url) + " " + quote(target)
+
+
+def install_sdk_command(script_path: String) -> String:
+    if script_path.byte_length() > 0 and host.fs_exists(script_path):
+        return (
+            "chcp 65001>nul & powershell -NoProfile -ExecutionPolicy Bypass -File "
+            + quote(script_path)
+        )
+    # Inline fallback when script file isn't adjacent to the executable
+    return (
+        "chcp 65001>nul & powershell -NoProfile -ExecutionPolicy Bypass -Command "
+        + quote(
+            "Write-Host '[moJoJo] Checking WSL2 + Pixi for Mojo SDK...'; "
+            + "if (Get-Command wsl.exe -ErrorAction SilentlyContinue) { "
+            + "wsl.exe -e bash -lc 'export PATH=$HOME/.pixi/bin:$PATH; command -v pixi || curl -fsSL https://pixi.sh/install.sh | sh; "
+            + "mkdir -p ~/.mojojo-sdk && cd ~/.mojojo-sdk && ([ -f pixi.toml ] || pixi init . -c https://conda.modular.com/max -c conda-forge) && pixi add mojo && pixi run mojo --version' "
+            + "} else { Write-Host 'WSL2 not found. Run: wsl --install -d Ubuntu'; exit 2 }"
+        )
+    )
 
 
 def copy_runtime_dlls(native_dir: String, out_dir: String) -> Int:

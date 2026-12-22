@@ -5,10 +5,18 @@
 param(
     [switch]$Clean,
     [switch]$HostOnly,
-    [string]$MojoCmd = 'D:\projects\mojo\windows\out\opt\mojo.cmd',
+    [switch]$Release,
+    [string]$MojoCmd = '',
     [string]$Optimize = '-O2'
 )
 $ErrorActionPreference = 'Stop'
+if ($Release) { $Optimize = '-O3' }
+if (-not $MojoCmd) {
+    if ($env:MOJO_CMD -and (Test-Path $env:MOJO_CMD)) { $MojoCmd = $env:MOJO_CMD }
+    elseif (Get-Command mojo.cmd -ErrorAction SilentlyContinue) { $MojoCmd = (Get-Command mojo.cmd).Source }
+    elseif (Get-Command mojo.exe -ErrorAction SilentlyContinue) { $MojoCmd = (Get-Command mojo.exe).Source }
+    else { $MojoCmd = 'D:\projects\mojo\windows\out\opt\mojo.cmd' }
+}
 $root = $PSScriptRoot
 $bin = Join-Path $root 'build\bin'
 
@@ -35,7 +43,7 @@ try {
     # and judge success by the exit code only.
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    $out = & $MojoCmd build 'src\main.mojo' -o $exe -Xlinker $lib $Optimize 2>&1 | Out-String
+    $out = & $MojoCmd build 'src\main.mojo' -o $exe -Xlinker $lib -Xlinker '/SUBSYSTEM:WINDOWS' -Xlinker '/ENTRY:mainCRTStartup' $Optimize 2>&1 | Out-String
     $code = $LASTEXITCODE
     $ErrorActionPreference = $prev
     if ($code -ne 0) { Write-Host $out; throw "mojo build failed ($code)" }
@@ -51,4 +59,8 @@ foreach ($n in 'Compilation.dll', 'CompilerRT.dll', 'Globals.dll', 'LLVMSupport.
     if (Test-Path $src) { Copy-Item -Force $src $bin }
 }
 Copy-Item -Force (Join-Path $root 'third_party\scintilla\Scintilla.dll') $bin
+$ico = Join-Path $root 'assets\mojojo.ico'
+if (Test-Path $ico) { Copy-Item -Force $ico $bin }
+$inst = Join-Path $root 'scripts\install_mojo.ps1'
+if (Test-Path $inst) { Copy-Item -Force $inst $bin }
 Write-Host "staged: $bin"

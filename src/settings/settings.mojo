@@ -21,6 +21,10 @@ struct Settings(Movable, Copyable, ImplicitlyCopyable):
     var window_h: Int
     var recent: String  # recent project folders, one per line, most recent first
     var accent: String  # custom accent colour "RRGGBB", empty = theme default
+    var shell: Int      # 0 = cmd.exe, 1 = PowerShell
+    var minimap: Bool   # show editor minimap
+    var breadcrumbs: Bool  # show editor breadcrumbs bar
+    var menu_bar: Bool  # show classic PyCharm main menu bar
 
 
 def default_settings() -> Settings:
@@ -38,6 +42,10 @@ def default_settings() -> Settings:
         window_h=0,
         recent="",
         accent="",
+        shell=1,
+        minimap=False,
+        breadcrumbs=True,
+        menu_bar=True,
     )
 
 
@@ -102,6 +110,14 @@ def load_settings() -> Settings:
             s.recent = val
         elif key == "accent":
             s.accent = val
+        elif key == "shell":
+            s.shell = 1 if _to_int(val) != 0 else 0
+        elif key == "minimap":
+            s.minimap = _to_int(val) != 0
+        elif key == "breadcrumbs":
+            s.breadcrumbs = _to_int(val) != 0
+        elif key == "menu_bar":
+            s.menu_bar = _to_int(val) != 0
     return s
 
 
@@ -154,6 +170,10 @@ def save_settings(s: Settings) -> None:
     out += "window_h=" + String(s.window_h) + "\n"
     out += "recent=" + s.recent + "\n"
     out += "accent=" + s.accent + "\n"
+    out += "shell=" + String(s.shell) + "\n"
+    out += "minimap=" + (String(1) if s.minimap else String(0)) + "\n"
+    out += "breadcrumbs=" + (String(1) if s.breadcrumbs else String(0)) + "\n"
+    out += "menu_bar=" + (String(1) if s.menu_bar else String(0)) + "\n"
     _ = host.fs_write(settings_file(), out)
 
 

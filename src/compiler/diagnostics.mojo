@@ -81,13 +81,23 @@ def _norm_path(raw: String, cwd: String) -> String:
 
 
 def _json_str(line: String, key: String) -> String:
-    # Value of "key":"..." in a JSON line, with \\" and \\\\ unescaped.
-    var pat = "\"" + key + "\":\""
+    # Value of "key":"..." (tolerating optional whitespace after ':').
+    var pat = "\"" + key + "\""
     var k = str_find(line, pat)
     if k < 0:
         return ""
     var i = k + pat.byte_length()
     var n = line.byte_length()
+    while i < n and (Int(line.unsafe_ptr()[i]) == 32 or Int(line.unsafe_ptr()[i]) == 9):
+        i += 1
+    if i >= n or Int(line.unsafe_ptr()[i]) != 58:
+        return ""
+    i += 1
+    while i < n and (Int(line.unsafe_ptr()[i]) == 32 or Int(line.unsafe_ptr()[i]) == 9):
+        i += 1
+    if i >= n or Int(line.unsafe_ptr()[i]) != 34:
+        return ""
+    i += 1
     var out = String()
     while i < n:
         var c = Int(line.unsafe_ptr()[i])
@@ -97,6 +107,8 @@ def _json_str(line: String, key: String) -> String:
                 out += substr(line, i + 1, i + 2)
             elif nx == 110:
                 out += "\n"
+            elif nx == 114:
+                out += ""
             elif nx == 116:
                 out += "\t"
             else:
@@ -111,13 +123,20 @@ def _json_str(line: String, key: String) -> String:
 
 
 def _json_int(line: String, key: String) -> Int:
-    # Value of "key":N in a JSON line (-1 when absent).
-    var pat = "\"" + key + "\":"
+    # Value of "key":N (tolerating optional whitespace after ':').
+    var pat = "\"" + key + "\""
     var k = str_find(line, pat)
     if k < 0:
         return -1
     var i = k + pat.byte_length()
     var n = line.byte_length()
+    while i < n and (Int(line.unsafe_ptr()[i]) == 32 or Int(line.unsafe_ptr()[i]) == 9):
+        i += 1
+    if i >= n or Int(line.unsafe_ptr()[i]) != 58:
+        return -1
+    i += 1
+    while i < n and (Int(line.unsafe_ptr()[i]) == 32 or Int(line.unsafe_ptr()[i]) == 9):
+        i += 1
     var b = i
     while i < n:
         var c = Int(line.unsafe_ptr()[i])

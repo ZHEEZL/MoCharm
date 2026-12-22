@@ -1,0 +1,93 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (without leading v, e.g. 1.0.0)'
+        required: true
+        default: '1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Build & Publish Windows x64 Release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: ver
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $v = "${{ inputs.version }}".TrimStart('v')
+            $tag = "v$v"
+          } else {
+            $tag = "${{ github.ref_name }}"
+            $v = $tag.TrimStart('v')
+          }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Releasing moJoJo $tag (version=$v)"
+
+      - name: Verify Scintilla constants
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File scripts/verify_scintilla_consts.ps1
+
+      - name: Build native host (mojojo_host.dll)
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File scripts/build_host.ps1 -Clean
+
+      - name: Build & Package full portable Windows x64 ZIP (if Mojo SDK configured)
+        id: fullbuild
+        env:
+          MOJO_SDK_URL: ${{ secrets.MOJO_SDK_URL || vars.MOJO_SDK_URL }}
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $mojoCmd = Get-Command mojo.cmd, mojo.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $mojoCmd -and $env:MOJO_SDK_URL) {
+            $sdkDir = Join-Path $env:RUNNER_TEMP 'mojo-sdk'
+            New-Item -ItemType Directory -Force -Path $sdkDir | Out-Null
+            $zip = Join-Path $env:RUNNER_TEMP 'mojo-sdk.zip'
+            Invoke-WebRequest -Uri $env:MOJO_SDK_URL -OutFile $zip -UseBasicParsing
+            Expand-Archive -Path $zip -DestinationPath $sdkDir -Force
+            $mojoCmd = Get-ChildItem -Path $sdkDir -Recurse -Include 'mojo.cmd','mojo.exe' | Select-Object -First 1
+          }
+          if ($mojoCmd) {
+            $env:MOJO_CMD = if ($mojoCmd.PSObject.Properties['Source']) { $mojoCmd.Source } else { $mojoCmd.FullName }
+            .\build.ps1 -Release
+            .\scripts\package_release.ps1 -Version $v
+            "packaged_full=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            Write-Host "No MOJO_SDK_URL configured on hosted runner — packaging native host bundle."
+            $relDir = Join-Path $PWD 'build\release'
+            $hostDir = Join-Path $relDir "mojojo-host-$v-win-x64"
+            New-Item -ItemType Directory -Force -Path $hostDir | Out-Null
+            Copy-Item -Force build\bin\mojojo_host.dll, build\bin\mojojo_host.lib, build\bin\Scintilla.dll, scripts\install_mojo.ps1, README.md $hostDir
+            $zipName = "mojojo-host-$v-win-x64.zip"
+            $zipPath = Join-Path $relDir $zipName
+            Compress-Archive -Path "$hostDir\*" -DestinationPath $zipPath -Force
+            $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $zipName" | Set-Content -Path (Join-Path $relDir 'SHA256SUMS.txt') -Encoding ASCII
+            "packaged_full=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: moJoJo ${{ steps.ver.outputs.tag }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: |
+            build/release/*.zip
+            build/release/SHA256SUMS.txt

@@ -1,4 +1,4 @@
-// moJoJo native host layer - Scintilla hosting, child processes, native dialogs.
+// moJoJo native host layer - Scintilla hosting, child processes, ConPTY, native dialogs.
 #include "mc_internal.h"
 #include <algorithm>
 #include <cwctype>
@@ -8,7 +8,7 @@
 
 extern bool g_sciSuppress;
 
-// Scintilla message constants used by the host glue (values from Scintilla 5.x).
+// Scintilla message constants (verified against Scintilla.h 5.x).
 enum {
     SCI_ADDTEXT = 2001,
     SCI_GETLENGTH = 2006,
@@ -33,6 +33,21 @@ enum {
     SCI_POSITIONFROMLINE = 2167,
     SCI_LINEFROMPOSITION = 2166,
     SCI_GETCOLUMN = 2129,
+    SCI_GETFIRSTVISIBLELINE = 2152,
+    SCI_SETFIRSTVISIBLELINE = 2613,
+    SCI_GETLINECOUNT = 2154,
+    SCI_LINESONSCREEN = 2370,
+    SCI_GETXOFFSET = 2398,
+    SCI_SETXOFFSET = 2397,
+    SCI_GETSCROLLWIDTH = 2275,
+    SCI_SETSCROLLWIDTH = 2274,
+    SCI_SETSCROLLWIDTHTRACKING = 2516,
+    SCI_SETHSCROLLBAR = 2130,
+    SCI_SETVSCROLLBAR = 2280,
+    SCI_POINTXFROMPOSITION = 2164,
+    SCI_POINTYFROMPOSITION = 2165,
+    SCI_GETLINE = 2153,
+    SCI_LINELENGTH = 2350,
     SCI_STYLESETFORE = 2051,
     SCI_STYLESETBACK = 2052,
     SCI_STYLESETBOLD = 2053,
@@ -40,6 +55,7 @@ enum {
     SCI_STYLESETSIZE = 2055,
     SCI_STYLESETFONT = 2056,
     SCI_STYLESETUNDERLINE = 2059,
+    SCI_STYLESETSIZEFRACTIONAL = 2061,
     SCI_SETEMPTYSELECTION = 2556,
     SCI_REPLACESEL = 2170,
 };
@@ -56,10 +72,8 @@ static std::wstring module_dir() {
 }
 
 // ---------------------------------------------------------------------------
-// Scintilla hosting
+// Scintilla hosting (native scrollbars hidden; Mojo draws PyCharm overlay bars)
 // ---------------------------------------------------------------------------
-// Every mc_sci_* call targets the active view: the main editor or the split
-// view. Both are Scintilla windows; the split one shares the document.
 static HWND sci_t() {
     if (g.sciTarget == 1 && g.sci2) return g.sci2;
     if (g.sciTarget == 2 && g.sci3) return g.sci3;
@@ -67,9 +81,17 @@ static HWND sci_t() {
 }
 
 static HWND sci_make_child(int id) {
-    return CreateWindowExW(0, L"Scintilla", L"",
-                           WS_CHILD | WS_VSCROLL | WS_HSCROLL | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
-                           0, 0, 100, 100, g.hwnd, (HMENU)(INT_PTR)id, g.hinst, nullptr);
+    HWND h = CreateWindowExW(0, L"Scintilla", L"",
+                             WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+                             0, 0, 100, 100, g.hwnd, (HMENU)(INT_PTR)id, g.hinst, nullptr);
+    if (h) {
+        // Hide native Win32 scrollbars so no light bar ever clashes with dark themes.
+        // Mojo renders custom Direct2D PyCharm-style overlay scrollbars synced to Scintilla.
+        SendMessageW(h, SCI_SETHSCROLLBAR, 0, 0);
+        SendMessageW(h, SCI_SETVSCROLLBAR, 0, 0);
+        SendMessageW(h, SCI_SETSCROLLWIDTHTRACKING, 1, 0);
+    }
+    return h;
 }
 
 MC_API int mc_sci_create(void) {
@@ -93,18 +115,16 @@ MC_API int mc_sci_create(void) {
     return 1;
 }
 
-// Split view: a second Scintilla window that shares the main document.
 MC_API int mc_sci_split_create(void) {
     if (g.sci2) return 1;
     if (!g.sci) return 0;
     g.sci2 = sci_make_child(1002);
     if (!g.sci2) return 0;
     ShowWindow(g.sci2, SW_HIDE);
-    // Share the document: ADDREF on the main doc, then point the split view at it.
-    long long doc = (long long)SendMessageW(g.sci, 2357, 0, 0);  // SCI_GETDOCPOINTER
+    long long doc = (long long)SendMessageW(g.sci, 2357, 0, 0); // SCI_GETDOCPOINTER
     if (doc) {
-        SendMessageW(g.sci, 2376, 0, (LPARAM)doc);               // SCI_ADDREFDOCUMENT
-        SendMessageW(g.sci2, 2358, 0, (LPARAM)doc);              // SCI_SETDOCPOINTER
+        SendMessageW(g.sci, 2376, 0, (LPARAM)doc);              // SCI_ADDREFDOCUMENT
+        SendMessageW(g.sci2, 2358, 0, (LPARAM)doc);             // SCI_SETDOCPOINTER
     }
     return 1;
 }
@@ -113,10 +133,8 @@ MC_API void mc_sci_split_rect(int x, int y, int w, int h) {
     if (!g.sci2) return;
     int px = (int)lroundf((float)x * g.scale);
     int py = (int)lroundf((float)y * g.scale);
-    int pw = (int)lroundf((float)w * g.scale);
-    int ph = (int)lroundf((float)h * g.scale);
-    if (pw < 1) pw = 1;
-    if (ph < 1) ph = 1;
+    int pw = std::max(1, (int)lroundf((float)w * g.scale));
+    int ph = std::max(1, (int)lroundf((float)h * g.scale));
     SetWindowPos(g.sci2, nullptr, px, py, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
@@ -131,24 +149,18 @@ MC_API void mc_sci_target(int which) {
 
 MC_API int mc_sci_split_exists(void) { return g.sci2 ? 1 : 0; }
 
-// Minimap: a third Scintilla window sharing the document, read-only and tiny.
 MC_API int mc_sci_minimap_create(void) {
     if (g.sci3) return 1;
     if (!g.sci) return 0;
     g.sci3 = sci_make_child(1003);
     if (!g.sci3) return 0;
     ShowWindow(g.sci3, SW_HIDE);
-    long long doc = (long long)SendMessageW(g.sci, 2357, 0, 0);  // SCI_GETDOCPOINTER
+    long long doc = (long long)SendMessageW(g.sci, 2357, 0, 0);
     if (doc) {
-        SendMessageW(g.sci, 2376, 0, (LPARAM)doc);               // SCI_ADDREFDOCUMENT
-        SendMessageW(g.sci3, 2358, 0, (LPARAM)doc);              // SCI_SETDOCPOINTER
+        SendMessageW(g.sci, 2376, 0, (LPARAM)doc);
+        SendMessageW(g.sci3, 2358, 0, (LPARAM)doc);
     }
-    // Scintilla's read-only flag lives on the shared Document, so SCI_SETREADONLY
-    // here would lock every view. Disable the window instead: it still renders
-    // the shared document but never takes focus or input.
     EnableWindow(g.sci3, FALSE);
-    SendMessageW(g.sci3, 2130, 0, 0);   // SCI_SETHSCROLLBAR off
-    SendMessageW(g.sci3, 2280, 0, 0);   // SCI_SETVSCROLLBAR off
     return 1;
 }
 
@@ -156,10 +168,8 @@ MC_API void mc_sci_minimap_rect(int x, int y, int w, int h) {
     if (!g.sci3) return;
     int px = (int)lroundf((float)x * g.scale);
     int py = (int)lroundf((float)y * g.scale);
-    int pw = (int)lroundf((float)w * g.scale);
-    int ph = (int)lroundf((float)h * g.scale);
-    if (pw < 1) pw = 1;
-    if (ph < 1) ph = 1;
+    int pw = std::max(1, (int)lroundf((float)w * g.scale));
+    int ph = std::max(1, (int)lroundf((float)h * g.scale));
     SetWindowPos(g.sci3, nullptr, px, py, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
@@ -174,10 +184,8 @@ MC_API void mc_sci_set_rect(int x, int y, int w, int h) {
     if (!sci_t()) return;
     int px = (int)lroundf((float)x * g.scale);
     int py = (int)lroundf((float)y * g.scale);
-    int pw = (int)lroundf((float)w * g.scale);
-    int ph = (int)lroundf((float)h * g.scale);
-    if (pw < 1) pw = 1;
-    if (ph < 1) ph = 1;
+    int pw = std::max(1, (int)lroundf((float)w * g.scale));
+    int ph = std::max(1, (int)lroundf((float)h * g.scale));
     SetWindowPos(sci_t(), nullptr, px, py, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
@@ -186,10 +194,9 @@ MC_API void mc_sci_set_dark(int dark) {
     BOOL d = dark ? TRUE : FALSE;
     DwmSetWindowAttribute(sci_t(), 20, &d, sizeof(d));
     DwmSetWindowAttribute(sci_t(), 19, &d, sizeof(d));
-    // This Scintilla build has no built-in dark mode, so the scrollbars are
-    // painted by Windows. DarkMode_Explorer is the documented way to get dark
-    // native scrollbars on Windows 10 1809+ and 11.
     SetWindowTheme(sci_t(), dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+    SendMessageW(sci_t(), SCI_SETHSCROLLBAR, 0, 0);
+    SendMessageW(sci_t(), SCI_SETVSCROLLBAR, 0, 0);
 }
 
 MC_API void mc_sci_show(int visible) {
@@ -207,8 +214,6 @@ MC_API int mc_sci_has_focus(void) {
 
 MC_API void mc_sci_set_text(const char* utf8, int len) {
     if (!sci_t()) return;
-    // Empty text arrives with a null pointer and len 0; that must still clear
-    // the buffer (a new untitled tab was showing the previous tab's text).
     if (!utf8) { if (len > 0) return; len = 0; }
     if (len < 0) len = (int)strlen(utf8);
     std::string s(utf8 ? utf8 : "", (size_t)len);
@@ -217,9 +222,6 @@ MC_API void mc_sci_set_text(const char* utf8, int len) {
     g_sciSuppress = false;
 }
 
-// Clear the buffer. SCI_SETTEXT with a null pointer is a no-op in Scintilla,
-// so an empty Mojo String (null ptr, len 0) never cleared the previous tab.
-// The text must be an ANSI/UTF-8 empty string, not a wide L"" literal.
 MC_API void mc_sci_clear(void) {
     if (!sci_t()) return;
     g_sciSuppress = true;
@@ -233,8 +235,21 @@ MC_API int mc_sci_get_text(char* out, int cap) {
     if (!out || cap <= 0) return len;
     std::string tmp((size_t)len + 1, '\0');
     SendMessageW(sci_t(), SCI_GETTEXT, (WPARAM)(len + 1), (LPARAM)tmp.data());
-    int n = len < cap - 1 ? len : cap - 1;
+    int n = std::min(len, cap - 1);
     if (n < 0) n = 0;
+    memcpy(out, tmp.data(), (size_t)n);
+    out[n] = 0;
+    return n;
+}
+
+MC_API int mc_sci_get_line(int line0, char* out, int cap) {
+    if (!sci_t() || !out || cap <= 0 || line0 < 0) return 0;
+    int len = (int)SendMessageW(sci_t(), SCI_LINELENGTH, (WPARAM)line0, 0);
+    if (len <= 0) { out[0] = 0; return 0; }
+    std::string tmp((size_t)len + 2, '\0');
+    int got = (int)SendMessageW(sci_t(), SCI_GETLINE, (WPARAM)line0, (LPARAM)tmp.data());
+    if (got < 0) got = 0;
+    int n = std::min(got, cap - 1);
     memcpy(out, tmp.data(), (size_t)n);
     out[n] = 0;
     return n;
@@ -243,15 +258,11 @@ MC_API int mc_sci_get_text(char* out, int cap) {
 MC_API void mc_sci_add_text(const char* utf8, int len) {
     if (!sci_t() || !utf8 || len <= 0) return;
     std::string s(utf8, (size_t)len);
-    // Programmatic insert (auto-close / auto-indent): suppress notifications so
-    // the app does not treat our own text as user typing and recurse.
     g_sciSuppress = true;
     SendMessageW(sci_t(), SCI_ADDTEXT, (WPARAM)len, (LPARAM)s.c_str());
     g_sciSuppress = false;
 }
 
-// Replace the current selection (or insert at the caret) with UTF-8 text.
-// Used by auto-close: insert "()" then move the caret back between the pair.
 MC_API void mc_sci_replace_sel(const char* utf8, int len) {
     if (!sci_t() || !utf8) return;
     std::string s(utf8, (size_t)(len > 0 ? len : 0));
@@ -265,6 +276,11 @@ MC_API long long mc_sci_send(unsigned int msg, long long wp, long long lp) {
 
 MC_API int mc_sci_apply_styles(const int* starts, const int* lengths, const int* styles, int count) {
     if (!sci_t() || !starts || !lengths || !styles) return 0;
+    int total = (int)SendMessageW(sci_t(), SCI_GETLENGTH, 0, 0);
+    if (total > 0) {
+        SendMessageW(sci_t(), SCI_STARTSTYLING, 0, 0);
+        SendMessageW(sci_t(), SCI_SETSTYLING, (WPARAM)total, 0);
+    }
     int applied = 0;
     for (int i = 0; i < count; i++) {
         if (lengths[i] <= 0) continue;
@@ -283,6 +299,24 @@ MC_API int mc_sci_set_fold_levels(const int* lines, const int* levels, int count
     return count;
 }
 
+#ifndef SCI_EOLANNOTATIONSETTEXT
+#define SCI_EOLANNOTATIONSETTEXT 2740
+#define SCI_EOLANNOTATIONSETSTYLE 2742
+#define SCI_EOLANNOTATIONCLEARALL 2744
+#endif
+
+MC_API void mc_sci_eol_annot(int line0, const char* utf8, int len, int style) {
+    if (!sci_t() || line0 < 0 || !utf8 || len <= 0) return;
+    std::string s(utf8, (size_t)len);
+    SendMessageW(sci_t(), SCI_EOLANNOTATIONSETTEXT, (WPARAM)line0, (LPARAM)s.c_str());
+    SendMessageW(sci_t(), SCI_EOLANNOTATIONSETSTYLE, (WPARAM)line0, (LPARAM)style);
+}
+
+MC_API void mc_sci_eol_annot_clear(void) {
+    if (!sci_t()) return;
+    SendMessageW(sci_t(), SCI_EOLANNOTATIONCLEARALL, 0, 0);
+}
+
 static inline COLORREF to_colorref(unsigned int c) {
     return (COLORREF)(((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF));
 }
@@ -291,15 +325,58 @@ MC_API void mc_sci_style_set(int style, unsigned int fg, unsigned int bg, int bo
                              int underline, const char* font_utf8, int font_len, float size_logical_px) {
     if (!sci_t()) return;
     std::wstring wfont = mc_w(font_utf8, font_len);
-    int size_pt = (int)lroundf(size_logical_px * 0.75f * g.scale);
-    if (size_pt < 5) size_pt = 5;
+    // Scintilla already scales point sizes by monitor DPI (LOGPIXELSY / 72).
+    // Convert logical px (at 96 DPI) -> hundredths of a point without multiplying by g.scale.
+    int size_pt_100 = (int)lroundf(size_logical_px * 75.0f);
+    if (size_pt_100 < 200) size_pt_100 = 200;
     SendMessageW(sci_t(), SCI_STYLESETFORE, (WPARAM)style, (LPARAM)to_colorref(fg));
     SendMessageW(sci_t(), SCI_STYLESETBACK, (WPARAM)style, (LPARAM)to_colorref(bg));
     SendMessageW(sci_t(), SCI_STYLESETBOLD, (WPARAM)style, (LPARAM)(bold ? 1 : 0));
     SendMessageW(sci_t(), SCI_STYLESETITALIC, (WPARAM)style, (LPARAM)(italic ? 1 : 0));
     SendMessageW(sci_t(), SCI_STYLESETUNDERLINE, (WPARAM)style, (LPARAM)(underline ? 1 : 0));
     SendMessageW(sci_t(), SCI_STYLESETFONT, (WPARAM)style, (LPARAM)wfont.c_str());
-    SendMessageW(sci_t(), SCI_STYLESETSIZE, (WPARAM)style, (LPARAM)size_pt);
+    SendMessageW(sci_t(), SCI_STYLESETSIZEFRACTIONAL, (WPARAM)style, (LPARAM)size_pt_100);
+}
+
+MC_API void mc_sci_caret_xy(int* out2) {
+    if (!out2) return;
+    if (!sci_t()) { out2[0] = 0; out2[1] = 0; return; }
+    int pos = (int)SendMessageW(sci_t(), SCI_GETCURRENTPOS, 0, 0);
+    int px = (int)SendMessageW(sci_t(), SCI_POINTXFROMPOSITION, 0, (LPARAM)pos);
+    int py = (int)SendMessageW(sci_t(), SCI_POINTYFROMPOSITION, 0, (LPARAM)pos);
+    out2[0] = mc_logical(px);
+    out2[1] = mc_logical(py);
+}
+
+MC_API void mc_sci_scroll_info(int* out6) {
+    if (!out6) return;
+    HWND h = sci_t();
+    if (!h) { memset(out6, 0, sizeof(int) * 6); return; }
+    RECT rc{};
+    GetClientRect(h, &rc);
+    int first = (int)SendMessageW(h, SCI_GETFIRSTVISIBLELINE, 0, 0);
+    int on_scr = (int)SendMessageW(h, SCI_LINESONSCREEN, 0, 0);
+    int total = (int)SendMessageW(h, SCI_GETLINECOUNT, 0, 0);
+    int xoff = (int)SendMessageW(h, SCI_GETXOFFSET, 0, 0);
+    int sw = (int)SendMessageW(h, SCI_GETSCROLLWIDTH, 0, 0);
+    int vw = rc.right - rc.left;
+    // Subtract margin widths from text viewport width for horizontal scrollbar math.
+    int mw = 0;
+    for (int m = 0; m <= 3; m++) mw += (int)SendMessageW(h, 2243, (WPARAM)m, 0); // SCI_GETMARGINWIDTHN
+    int text_vw = std::max(1, vw - mw);
+    out6[0] = first;
+    out6[1] = std::max(1, on_scr);
+    out6[2] = std::max(1, total);
+    out6[3] = xoff;
+    out6[4] = std::max(1, sw);
+    out6[5] = text_vw;
+}
+
+MC_API void mc_sci_set_scroll(int first_line, int x_offset) {
+    HWND h = sci_t();
+    if (!h) return;
+    if (first_line >= 0) SendMessageW(h, SCI_SETFIRSTVISIBLELINE, (WPARAM)first_line, 0);
+    if (x_offset >= 0) SendMessageW(h, SCI_SETXOFFSET, (WPARAM)x_offset, 0);
 }
 
 static int sci_search_raw(const char* needle, int nlen, int flags, int from, int to,
@@ -316,8 +393,7 @@ static int sci_search_raw(const char* needle, int nlen, int flags, int from, int
     return 1;
 }
 
-MC_API int mc_sci_search(const char* needle, int nlen, int flags, int from, int to,
-                         int* out2) {
+MC_API int mc_sci_search(const char* needle, int nlen, int flags, int from, int to, int* out2) {
     int s0 = 0, e0 = 0;
     if (!sci_search_raw(needle, nlen, flags, from, to, &s0, &e0)) return 0;
     if (out2) { out2[0] = s0; out2[1] = e0; }
@@ -385,6 +461,7 @@ MC_API void mc_sci_goto_line(int line1) {
     if (!sci_t()) return;
     if (line1 < 1) line1 = 1;
     SendMessageW(sci_t(), SCI_GOTOLINE, (WPARAM)(line1 - 1), 0);
+    SendMessageW(sci_t(), SCI_SCROLLCARET, 0, 0);
 }
 
 MC_API void mc_sci_get_caret(int* out) {
@@ -542,7 +619,6 @@ MC_API int mc_proc_read(int id, char* buf, int cap) {
     int n = (int)p->out.size();
     if (n > cap) {
         n = cap;
-        // Prefer to end on a full line so UTF-8 sequences and diagnostics stay intact.
         for (int k = n - 1; k > 0; k--) {
             if (p->out[(size_t)k] == '\n') { n = k + 1; break; }
         }
@@ -578,7 +654,6 @@ MC_API void mc_proc_close(int id) {
         if (!p || p->closing) return;
         p->closing = true;
     }
-    // Keep `used` set while the reader thread drains so the slot cannot be reused.
     if (p->hJob) TerminateJobObject(p->hJob, 1);
     if (p->reader.joinable()) p->reader.join();
     if (p->hReadPipe) { CloseHandle(p->hReadPipe); p->hReadPipe = nullptr; }
@@ -600,8 +675,6 @@ MC_API void mc_proc_close(int id) {
 // ---------------------------------------------------------------------------
 // Integrated terminal (Windows ConPTY)
 // ---------------------------------------------------------------------------
-// ConPTY is available on Windows 10 1809+; the functions are resolved at run
-// time so the host still loads on older systems.
 typedef HRESULT (WINAPI *CreatePseudoConsoleFn)(COORD, HANDLE, HANDLE, DWORD, HPCON*);
 typedef HRESULT (WINAPI *ResizePseudoConsoleFn)(HPCON, COORD);
 typedef void (WINAPI *ClosePseudoConsoleFn)(HPCON);
@@ -609,8 +682,8 @@ typedef void (WINAPI *ClosePseudoConsoleFn)(HPCON);
 struct TermSlot {
     bool used = false;
     HPCON hpc = nullptr;
-    HANDLE hPipeIn = nullptr;    // we write input here (ConPTY reads it)
-    HANDLE hPipeOut = nullptr;   // ConPTY writes output here (we read it)
+    HANDLE hPipeIn = nullptr;
+    HANDLE hPipeOut = nullptr;
     HANDLE hProcess = nullptr;
     HANDLE hThread = nullptr;
     std::thread reader;
@@ -632,17 +705,12 @@ static void term_reader(TermSlot* t) {
     }
 }
 
-static CreatePseudoConsoleFn term_create_fn() {
-    HMODULE k = GetModuleHandleW(L"kernel32.dll");
-    return k ? (CreatePseudoConsoleFn)GetProcAddress(k, "CreatePseudoConsole") : nullptr;
-}
-
-// Start an interactive shell in a pseudo console. Returns 1 on success.
-MC_API int mc_term_start(const char* cwd_utf8, int cwd_len, int cols, int rows) {
+MC_API int mc_term_start_ex(const char* cwd_utf8, int cwd_len, int cols, int rows, int shell_kind) {
     std::lock_guard<std::mutex> lk(g_termMu);
     if (g_term.used) return 0;
-    auto fnCreate = term_create_fn();
-    auto fnClose = (ClosePseudoConsoleFn)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "ClosePseudoConsole");
+    HMODULE k = GetModuleHandleW(L"kernel32.dll");
+    auto fnCreate = k ? (CreatePseudoConsoleFn)GetProcAddress(k, "CreatePseudoConsole") : nullptr;
+    auto fnClose = k ? (ClosePseudoConsoleFn)GetProcAddress(k, "ClosePseudoConsole") : nullptr;
     if (!fnCreate || !fnClose) return 0;
     if (cols < 20) cols = 20;
     if (rows < 5) rows = 5;
@@ -660,15 +728,12 @@ MC_API int mc_term_start(const char* cwd_utf8, int cwd_len, int cols, int rows) 
         CloseHandle(outRead); CloseHandle(outWrite);
         return 0;
     }
-    // The child inherits the pseudo console; our ends of the pipes stay private.
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdInput = nullptr;
-    si.hStdOutput = nullptr;
-    si.hStdError = nullptr;
-    PROCESS_INFORMATION pi{};
-    std::wstring cmd = L"cmd.exe";
+    std::wstring cmd = (shell_kind == 1) ? L"powershell.exe -NoLogo" : L"cmd.exe";
+    if (shell_kind == 1) {
+        wchar_t pwshPath[MAX_PATH];
+        DWORD n = SearchPathW(nullptr, L"pwsh.exe", nullptr, MAX_PATH, pwshPath, nullptr);
+        if (n > 0 && n < MAX_PATH) cmd = L"pwsh.exe -NoLogo";
+    }
     std::vector<wchar_t> cmdbuf(cmd.begin(), cmd.end());
     cmdbuf.push_back(L'\0');
     std::wstring wcwd = mc_w(cwd_utf8, cwd_len);
@@ -688,10 +753,10 @@ MC_API int mc_term_start(const char* cwd_utf8, int cwd_len, int cols, int rows) 
     }
     UpdateProcThreadAttribute(attrList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, hpc, sizeof(hpc), nullptr, nullptr);
     six.lpAttributeList = attrList;
+    PROCESS_INFORMATION pi{};
     BOOL ok = CreateProcessW(nullptr, cmdbuf.data(), nullptr, nullptr, FALSE, flags, nullptr,
                              wcwd.empty() ? nullptr : wcwd.c_str(), &six.StartupInfo, &pi);
     DeleteProcThreadAttributeList(attrList);
-    // Our ends: close the child-side handles now that the console owns them.
     CloseHandle(inRead);
     CloseHandle(outWrite);
     if (!ok) {
@@ -714,6 +779,10 @@ MC_API int mc_term_start(const char* cwd_utf8, int cwd_len, int cols, int rows) 
     }
     g_term.reader = std::thread(term_reader, &g_term);
     return 1;
+}
+
+MC_API int mc_term_start(const char* cwd_utf8, int cwd_len, int cols, int rows) {
+    return mc_term_start_ex(cwd_utf8, cwd_len, cols, rows, 0);
 }
 
 MC_API int mc_term_running(void) {
@@ -761,9 +830,6 @@ MC_API void mc_term_resize(int cols, int rows) {
 MC_API void mc_term_stop(void) {
     if (!g_term.used) return;
     if (g_term.hProcess) TerminateProcess(g_term.hProcess, 1);
-    // Close the pseudo console BEFORE joining the reader: closing it releases
-    // the console's write end of our output pipe, so ReadFile returns and the
-    // reader thread can finish. Joining first would block forever.
     auto fnClose = (ClosePseudoConsoleFn)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "ClosePseudoConsole");
     if (g_term.hpc && fnClose) fnClose(g_term.hpc);
     g_term.hpc = nullptr;
@@ -777,7 +843,7 @@ MC_API void mc_term_stop(void) {
 }
 
 // ---------------------------------------------------------------------------
-// Native dialogs
+// Native dialogs (parented to active window: Welcome or Main)
 // ---------------------------------------------------------------------------
 static bool com_ready() {
     HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
@@ -801,8 +867,7 @@ static int finish_dialog(IFileDialog* dlg, char* out, int cap) {
     if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
         std::string u = mc_wide_to_utf8(path);
         if (out && cap > 0) {
-            int n = (int)u.size();
-            if (n > cap - 1) n = cap - 1;
+            int n = std::min((int)u.size(), cap - 1);
             memcpy(out, u.data(), (size_t)n);
             out[n] = 0;
             ok = 1;
@@ -824,7 +889,8 @@ static void set_dialog_folder(IFileDialog* dlg, const wchar_t* init_dir) {
 
 MC_API int mc_dialog_open_file(const char* title, int title_len, const char* init_dir, int init_len,
                                char* out, int cap) {
-    if (!g.hwnd || !com_ready()) return 0;
+    HWND owner = mc_active_hwnd();
+    if (!owner || !com_ready()) return 0;
     IFileOpenDialog* dlg = nullptr;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))) || !dlg) return 0;
     DWORD opts = 0;
@@ -834,14 +900,15 @@ MC_API int mc_dialog_open_file(const char* title, int title_len, const char* ini
     add_mojo_filters(dlg);
     { std::wstring wd = mc_w(init_dir, init_len); set_dialog_folder(dlg, wd.c_str()); }
     int ok = 0;
-    if (SUCCEEDED(dlg->Show(g.hwnd))) ok = finish_dialog(dlg, out, cap);
+    if (SUCCEEDED(dlg->Show(owner))) ok = finish_dialog(dlg, out, cap);
     dlg->Release();
     return ok;
 }
 
 MC_API int mc_dialog_save_file(const char* title, int title_len, const char* init_dir, int init_len,
                                const char* default_name, int default_len, char* out, int cap) {
-    if (!g.hwnd || !com_ready()) return 0;
+    HWND owner = mc_active_hwnd();
+    if (!owner || !com_ready()) return 0;
     IFileSaveDialog* dlg = nullptr;
     if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))) || !dlg) return 0;
     DWORD opts = 0;
@@ -852,14 +919,15 @@ MC_API int mc_dialog_save_file(const char* title, int title_len, const char* ini
     add_mojo_filters(dlg);
     { std::wstring wd = mc_w(init_dir, init_len); set_dialog_folder(dlg, wd.c_str()); }
     int ok = 0;
-    if (SUCCEEDED(dlg->Show(g.hwnd))) ok = finish_dialog(dlg, out, cap);
+    if (SUCCEEDED(dlg->Show(owner))) ok = finish_dialog(dlg, out, cap);
     dlg->Release();
     return ok;
 }
 
 MC_API int mc_dialog_pick_folder(const char* title, int title_len, const char* init_dir, int init_len,
                                  char* out, int cap) {
-    if (!g.hwnd || !com_ready()) return 0;
+    HWND owner = mc_active_hwnd();
+    if (!owner || !com_ready()) return 0;
     IFileOpenDialog* dlg = nullptr;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))) || !dlg) return 0;
     DWORD opts = 0;
@@ -868,7 +936,7 @@ MC_API int mc_dialog_pick_folder(const char* title, int title_len, const char* i
     { std::wstring wt = mc_w(title, title_len); if (!wt.empty()) dlg->SetTitle(wt.c_str()); }
     { std::wstring wd = mc_w(init_dir, init_len); set_dialog_folder(dlg, wd.c_str()); }
     int ok = 0;
-    if (SUCCEEDED(dlg->Show(g.hwnd))) ok = finish_dialog(dlg, out, cap);
+    if (SUCCEEDED(dlg->Show(owner))) ok = finish_dialog(dlg, out, cap);
     dlg->Release();
     return ok;
 }
@@ -877,9 +945,10 @@ MC_API int mc_dialog_pick_folder(const char* title, int title_len, const char* i
 // Clipboard / shell / misc
 // ---------------------------------------------------------------------------
 MC_API void mc_clipboard_set(const char* utf8, int len) {
-    if (!g.hwnd || !utf8) return;
+    HWND owner = mc_active_hwnd();
+    if (!owner || !utf8) return;
     std::wstring w = mc_utf8_to_wide(utf8, len);
-    if (!OpenClipboard(g.hwnd)) return;
+    if (!OpenClipboard(owner)) return;
     EmptyClipboard();
     SIZE_T bytes = (w.size() + 1) * sizeof(wchar_t);
     HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, bytes);
@@ -897,16 +966,16 @@ MC_API void mc_clipboard_set(const char* utf8, int len) {
 }
 
 MC_API int mc_clipboard_get(char* out, int cap) {
-    if (!g.hwnd || !out || cap <= 0) return 0;
-    if (!OpenClipboard(g.hwnd)) return 0;
+    HWND owner = mc_active_hwnd();
+    if (!owner || !out || cap <= 0) return 0;
+    if (!OpenClipboard(owner)) return 0;
     int n = 0;
     HANDLE h = GetClipboardData(CF_UNICODETEXT);
     if (h) {
         const wchar_t* w = (const wchar_t*)GlobalLock(h);
         if (w) {
             std::string u = mc_wide_to_utf8(w);
-            n = (int)u.size();
-            if (n > cap - 1) n = cap - 1;
+            n = std::min((int)u.size(), cap - 1);
             memcpy(out, u.data(), (size_t)n);
             out[n] = 0;
             GlobalUnlock(h);
@@ -919,13 +988,13 @@ MC_API int mc_clipboard_get(char* out, int cap) {
 MC_API void mc_open_url(const char* url_utf8, int url_len) {
     if (!url_utf8) return;
     std::wstring w = mc_w(url_utf8, url_len);
-    ShellExecuteW(g.hwnd, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    ShellExecuteW(mc_active_hwnd(), L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
 MC_API void mc_msgbox(const char* title, int title_len, const char* text, int text_len) {
     std::wstring wt = mc_w(title, title_len);
     std::wstring wx = mc_w(text, text_len);
-    MessageBoxW(g.hwnd, wx.c_str(), wt.c_str(), MB_OK | MB_ICONINFORMATION);
+    MessageBoxW(mc_active_hwnd(), wx.c_str(), wt.c_str(), MB_OK | MB_ICONINFORMATION);
 }
 
 static std::vector<std::wstring> g_cliArgs;
@@ -956,8 +1025,17 @@ MC_API int mc_get_cwd(char* out, int cap) {
     DWORD n = GetCurrentDirectoryW(4096, w);
     if (n == 0 || n >= 4096) { out[0] = 0; return 0; }
     std::string u = mc_wide_to_utf8(w, (int)n);
-    int len = (int)u.size();
-    if (len > cap - 1) len = cap - 1;
+    int len = std::min((int)u.size(), cap - 1);
+    if (len > 0) memcpy(out, u.data(), (size_t)len);
+    out[len] = 0;
+    return len;
+}
+
+MC_API int mc_get_exe_dir(char* out, int cap) {
+    if (!out || cap <= 0) return 0;
+    std::wstring d = module_dir();
+    std::string u = mc_wide_to_utf8(d.c_str(), (int)d.size());
+    int len = std::min((int)u.size(), cap - 1);
     if (len > 0) memcpy(out, u.data(), (size_t)len);
     out[len] = 0;
     return len;
@@ -966,7 +1044,7 @@ MC_API int mc_get_cwd(char* out, int cap) {
 MC_API int mc_confirm(const char* title, int title_len, const char* text, int text_len) {
     std::wstring wt = mc_w(title, title_len);
     std::wstring wx = mc_w(text, text_len);
-    int r = MessageBoxW(g.hwnd, wx.c_str(), wt.c_str(), MB_YESNOCANCEL | MB_ICONQUESTION);
+    int r = MessageBoxW(mc_active_hwnd(), wx.c_str(), wt.c_str(), MB_YESNOCANCEL | MB_ICONQUESTION);
     if (r == IDYES) return 1;
     if (r == IDNO) return 0;
     return -1;
@@ -977,12 +1055,21 @@ MC_API long long mc_time_ms(void) {
 }
 
 MC_API int mc_load_icon(const char* ico_path_utf8, int len) {
-    if (!g.hwnd || !ico_path_utf8) return 0;
+    if (!ico_path_utf8) return 0;
     std::wstring w = mc_w(ico_path_utf8, len);
-    HICON icoBig = (HICON)LoadImageW(nullptr, w.c_str(), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE);
+    HICON icoBig = (HICON)LoadImageW(nullptr, w.c_str(), IMAGE_ICON, 48, 48, LR_LOADFROMFILE);
+    if (!icoBig) icoBig = (HICON)LoadImageW(nullptr, w.c_str(), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE);
     HICON icoSmall = (HICON)LoadImageW(nullptr, w.c_str(), IMAGE_ICON, 16, 16, LR_LOADFROMFILE);
-    if (icoBig) SendMessageW(g.hwnd, WM_SETICON, ICON_BIG, (LPARAM)icoBig);
-    if (icoSmall) SendMessageW(g.hwnd, WM_SETICON, ICON_SMALL, (LPARAM)icoSmall);
+    if (icoBig) g.iconBig = icoBig;
+    if (icoSmall) g.iconSmall = icoSmall;
+    if (g.hwnd) {
+        if (g.iconBig) SendMessageW(g.hwnd, WM_SETICON, ICON_BIG, (LPARAM)g.iconBig);
+        if (g.iconSmall) SendMessageW(g.hwnd, WM_SETICON, ICON_SMALL, (LPARAM)g.iconSmall);
+    }
+    if (g.welcome) {
+        if (g.iconBig) SendMessageW(g.welcome, WM_SETICON, ICON_BIG, (LPARAM)g.iconBig);
+        if (g.iconSmall) SendMessageW(g.welcome, WM_SETICON, ICON_SMALL, (LPARAM)g.iconSmall);
+    }
     return (icoBig || icoSmall) ? 1 : 0;
 }
 
@@ -994,17 +1081,15 @@ MC_API void mc_copy_to_clipboard(const char* utf8, int len) {
     mc_clipboard_set(utf8, len);
 }
 
-
 // ---------------------------------------------------------------------------
-// Filesystem helpers (UTF-8 paths, used by the Mojo application)
+// Filesystem helpers
 // ---------------------------------------------------------------------------
 static std::wstring fs_w(const char* p, int n) { return mc_utf8_to_wide(p, n); }
 
 static void fs_put_utf8(const std::wstring& w, char* out, int cap) {
     if (!out || cap <= 0) return;
     std::string u = mc_wide_to_utf8(w.c_str(), (int)w.size());
-    int n = (int)u.size();
-    if (n > cap - 1) n = cap - 1;
+    int n = std::min((int)u.size(), cap - 1);
     if (n > 0) memcpy(out, u.data(), (size_t)n);
     out[n] = 0;
 }
@@ -1016,10 +1101,8 @@ static bool mkdirs_w(const std::wstring& dir) {
     size_t pos = dir.find_last_of(L"\\/");
     if (pos != std::wstring::npos && pos > 0) {
         std::wstring parent = dir.substr(0, pos);
-        if (parent.size() == 2 && parent[1] == L':') {
-            // drive root, already exists
-        } else if (!mkdirs_w(parent)) {
-            return false;
+        if (!(parent.size() == 2 && parent[1] == L':')) {
+            if (!mkdirs_w(parent)) return false;
         }
     }
     if (!CreateDirectoryW(dir.c_str(), nullptr)) {
@@ -1041,8 +1124,6 @@ MC_API int mc_fs_is_dir(const char* p, int len) {
     return (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) ? 1 : 0;
 }
 
-// Returns the file's last-write FILETIME as a 64-bit value (0 on failure).
-// Used to detect external changes to an open file.
 MC_API long long mc_fs_mtime(const char* p, int len) {
     std::wstring w = fs_w(p, len);
     WIN32_FILE_ATTRIBUTE_DATA d{};
@@ -1119,7 +1200,7 @@ MC_API int mc_fs_list(const char* p, int len, char* out, int cap) {
     WIN32_FIND_DATAW fd{};
     HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return -1;
-    std::vector<std::pair<bool, std::wstring>> items;  // (isDir, name)
+    std::vector<std::pair<bool, std::wstring>> items;
     do {
         std::wstring name(fd.cFileName);
         if (name == L"." || name == L"..") continue;
@@ -1151,15 +1232,17 @@ MC_API int mc_fs_config_dir(char* out, int cap) {
     DWORD n = GetEnvironmentVariableW(L"APPDATA", buf, 1024);
     std::wstring dir = (n > 0 && n < 1024) ? std::wstring(buf, n) : std::wstring(L".");
     dir += L"\\moJoJo";
+    bool firstTime = (GetFileAttributesW(dir.c_str()) == INVALID_FILE_ATTRIBUTES);
     mkdirs_w(dir);
-    // One-time migration: settings/session from the old MoCharm folder.
-    std::wstring oldDir = dir.substr(0, dir.size() - 6) + L"\\MoCharm";
-    for (const wchar_t* name : { L"settings.cfg", L"session.cfg" }) {
-        std::wstring dst = dir + L"\\" + name;
-        std::wstring src = oldDir + L"\\" + name;
-        if (GetFileAttributesW(dst.c_str()) == INVALID_FILE_ATTRIBUTES &&
-            GetFileAttributesW(src.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            CopyFileW(src.c_str(), dst.c_str(), FALSE);
+    if (firstTime) {
+        std::wstring oldDir = dir.substr(0, dir.size() - 6) + L"\\MoCharm";
+        for (const wchar_t* name : { L"settings.cfg", L"session.cfg" }) {
+            std::wstring dst = dir + L"\\" + name;
+            std::wstring src = oldDir + L"\\" + name;
+            if (GetFileAttributesW(dst.c_str()) == INVALID_FILE_ATTRIBUTES &&
+                GetFileAttributesW(src.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                CopyFileW(src.c_str(), dst.c_str(), FALSE);
+            }
         }
     }
     fs_put_utf8(dir, out, cap);
@@ -1208,4 +1291,84 @@ MC_API int mc_which(const char* name, int nlen, char* out, int cap) {
         start = semi + 1;
     }
     return 0;
+}
+
+// Run a short external command synchronously (e.g., git status / rev-parse / diff)
+// with a hard timeout so UI stays snappy. Output is truncated to `cap - 1`.
+MC_API int mc_proc_run_sync(const char* cmdline_utf8, int cmd_len, const char* cwd_utf8, int cwd_len,
+                            char* out, int cap, int timeout_ms) {
+    if (out && cap > 0) out[0] = 0;
+    if (!cmdline_utf8 || cmd_len <= 0) return -1;
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE outRead = nullptr, outWrite = nullptr;
+    if (!CreatePipe(&outRead, &outWrite, &sa, 0)) return -1;
+    SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
+    std::wstring wcmd = L"cmd.exe /d /s /c \"" + mc_w(cmdline_utf8, cmd_len) + L"\"";
+    std::wstring wcwd = mc_w(cwd_utf8, cwd_len);
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    si.hStdOutput = outWrite;
+    si.hStdError = outWrite;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    PROCESS_INFORMATION pi{};
+    std::vector<wchar_t> cmdbuf(wcmd.begin(), wcmd.end());
+    cmdbuf.push_back(L'\0');
+    BOOL ok = CreateProcessW(nullptr, cmdbuf.data(), nullptr, nullptr, TRUE,
+                             CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, nullptr,
+                             wcwd.empty() ? nullptr : wcwd.c_str(), &si, &pi);
+    CloseHandle(outWrite);
+    if (!ok) {
+        CloseHandle(outRead);
+        return -1;
+    }
+    std::string acc;
+    DWORD startTick = GetTickCount();
+    DWORD maxWait = (timeout_ms > 0) ? (DWORD)timeout_ms : 4000;
+    char buf[4096];
+    while (true) {
+        DWORD avail = 0;
+        if (PeekNamedPipe(outRead, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+            DWORD n = 0;
+            DWORD toRead = std::min<DWORD>(avail, sizeof(buf));
+            if (ReadFile(outRead, buf, toRead, &n, nullptr) && n > 0) {
+                if ((int)acc.size() < cap - 1) {
+                    int keep = std::min<int>((int)n, (cap - 1) - (int)acc.size());
+                    acc.append(buf, (size_t)keep);
+                }
+            }
+            continue;
+        }
+        DWORD wait = WaitForSingleObject(pi.hProcess, 15);
+        if (wait == WAIT_OBJECT_0) {
+            // Drain remaining pipe data.
+            while (PeekNamedPipe(outRead, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+                DWORD n = 0;
+                if (!ReadFile(outRead, buf, std::min<DWORD>(avail, sizeof(buf)), &n, nullptr) || n == 0) break;
+                if ((int)acc.size() < cap - 1) {
+                    int keep = std::min<int>((int)n, (cap - 1) - (int)acc.size());
+                    acc.append(buf, (size_t)keep);
+                }
+            }
+            break;
+        }
+        if (GetTickCount() - startTick > maxWait) {
+            TerminateProcess(pi.hProcess, 1);
+            break;
+        }
+    }
+    DWORD code = 0;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(outRead);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (out && cap > 0 && !acc.empty()) {
+        int n = std::min((int)acc.size(), cap - 1);
+        memcpy(out, acc.data(), (size_t)n);
+        out[n] = 0;
+    }
+    return (int)code;
 }
