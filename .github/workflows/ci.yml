@@ -43,11 +43,14 @@ jobs:
         run: powershell -ExecutionPolicy Bypass -File scripts/build_host.ps1 -Clean
 
       - name: Build full moJoJo.exe (when MOJO_SDK_URL is configured)
-        if: ${{ vars.MOJO_SDK_URL != '' || secrets.MOJO_SDK_URL != '' }}
         env:
           MOJO_SDK_URL: ${{ secrets.MOJO_SDK_URL || vars.MOJO_SDK_URL }}
         shell: pwsh
         run: |
+          if (-not $env:MOJO_SDK_URL) {
+            Write-Host "MOJO_SDK_URL not configured — skipping full moJoJo.exe build (host DLL + constants already verified)."
+            exit 0
+          }
           $sdkDir = Join-Path $env:RUNNER_TEMP 'mojo-sdk'
           New-Item -ItemType Directory -Force -Path $sdkDir | Out-Null
           $zip = Join-Path $env:RUNNER_TEMP 'mojo-sdk.zip'
