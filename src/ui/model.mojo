@@ -30,6 +30,7 @@ comptime POPUP_SIG = 10
 comptime POPUP_PALETTE = 11
 comptime POPUP_PROJECTS = 12
 comptime POPUP_THEME = 13
+comptime POPUP_GIT_BRANCHES = 14
 
 # --- left/right tool window modes -----------------------------------------
 comptime LEFT_PROJECT = 0
@@ -251,6 +252,18 @@ comptime A_GIT_BRANCH_PICK = 223
 comptime A_GIT_COMMIT_FILE = 224
 comptime A_GIT_LOCAL_TOGGLE = 225
 comptime A_GIT_REMOTE_TOGGLE = 226
+comptime A_GIT_POPUP_OPEN = 227
+comptime A_GIT_POPUP_SEARCH = 228
+comptime A_GIT_POPUP_NEW_BRANCH = 229
+comptime A_GIT_POPUP_CHECKOUT_REF = 230
+comptime A_GIT_POPUP_LOCAL_TOGGLE = 231
+comptime A_GIT_POPUP_REMOTE_TOGGLE = 232
+comptime A_GIT_CHECKOUT_LOCAL = 233
+comptime A_GIT_CHECKOUT_REMOTE = 234
+comptime A_GIT_POPUP_SUBMIT = 235
+comptime A_GIT_POPUP_BACK = 236
+comptime A_GIT_FETCH = 237
+comptime A_GIT_OPEN_COMMIT = 238
 
 
 @fieldwise_init

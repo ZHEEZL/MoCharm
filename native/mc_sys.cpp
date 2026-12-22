@@ -1177,7 +1177,7 @@ MC_API int mc_fs_read(const char* p, int plen, char* out, int cap) {
     return ok ? (int)n : -1;
 }
 
-// Detect UTF-16 BOM (returns 2) or NUL bytes / binary content (returns 1).
+// Detect UTF-16 BOM (returns 2) or NUL bytes anywhere in the file (returns 1).
 // Returns 0 for valid UTF-8 / ASCII text (or unreadable/empty files).
 MC_API int mc_fs_is_binary(const char* p, int plen) {
     std::wstring w = fs_w(p, plen);
@@ -1186,18 +1186,25 @@ MC_API int mc_fs_is_binary(const char* p, int plen) {
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return 0;
-    unsigned char buf[8192];
+    unsigned char buf[65536];
     DWORD n = 0;
-    BOOL ok = ReadFile(h, buf, sizeof(buf), &n, nullptr);
+    bool first = true;
+    int result = 0;
+    while (ReadFile(h, buf, sizeof(buf), &n, nullptr) && n > 0) {
+        if (first) {
+            first = false;
+            if (n >= 2 && ((buf[0] == 0xFF && buf[1] == 0xFE) || (buf[0] == 0xFE && buf[1] == 0xFF))) {
+                result = 2;
+                break;
+            }
+        }
+        if (memchr(buf, 0, (size_t)n) != nullptr) {
+            result = 1;
+            break;
+        }
+    }
     CloseHandle(h);
-    if (!ok || n == 0) return 0;
-    if (n >= 2 && ((buf[0] == 0xFF && buf[1] == 0xFE) || (buf[0] == 0xFE && buf[1] == 0xFF))) {
-        return 2;
-    }
-    for (DWORD i = 0; i < n; i++) {
-        if (buf[i] == 0x00) return 1;
-    }
-    return 0;
+    return result;
 }
 
 // Atomic write: write to a sibling temp file, flush to disk, then replace target.
