@@ -53,7 +53,11 @@
     </td>
   </tr>
   <tr>
-    <td colspan="2">
+    <td width="50%">
+      <img src="docs/screenshots/ide-git.png" alt="PyCharm Commit Sidebar & 3-Pane Git Log" />
+      <p align="center"><b>PyCharm Commit Sidebar & 3-Pane Git Log</b></p>
+    </td>
+    <td width="50%">
       <img src="docs/screenshots/ide-synthwave.png" alt="SynthWave '84 Theme" />
       <p align="center"><b>Instant Theme Switching — SynthWave '84</b></p>
     </td>

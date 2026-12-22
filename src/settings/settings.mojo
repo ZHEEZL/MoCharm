@@ -45,7 +45,7 @@ def default_settings() -> Settings:
         shell=1,
         minimap=False,
         breadcrumbs=True,
-        menu_bar=True,
+        menu_bar=False,
     )
 
 

@@ -91,6 +91,7 @@ static HWND sci_make_child(int id) {
         SendMessageW(h, SCI_SETVSCROLLBAR, 0, 0);
         SendMessageW(h, SCI_SETSCROLLWIDTHTRACKING, 1, 0);
         SendMessageW(h, 2611, 3, 0); // SCI_SETFONTQUALITY = SC_EFF_QUALITY_LCD_OPTIMIZED
+        SendMessageW(h, 2371, 0, 0); // SCI_USEPOPUP = SC_POPUP_NEVER (moJoJo draws dark PyCharm menu)
     }
     return h;
 }

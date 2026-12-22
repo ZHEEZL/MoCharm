@@ -55,7 +55,8 @@ comptime A_MENU_REFACTOR = 6
 comptime A_MENU_RUN = 7
 comptime A_MENU_TOOLS = 8
 comptime A_MENU_GIT = 9
-comptime A_MENU_HELP = 10
+comptime A_MENU_WINDOW = 10
+comptime A_MENU_HELP = 11
 
 comptime A_RUN = 15
 comptime A_BUILD = 16
@@ -237,6 +238,19 @@ comptime A_FOLD_ALL = 210
 comptime A_UNFOLD_ALL = 211
 comptime A_RELOAD_DISK = 212
 comptime A_INSTALL_MOJO = 213
+comptime A_GIT_CHECK = 214
+comptime A_GIT_CHECK_ALL = 215
+comptime A_GIT_AMEND = 216
+comptime A_GIT_COMMIT_PUSH = 217
+comptime A_GIT_PUSH = 218
+comptime A_GIT_PULL = 219
+comptime A_GIT_ROLLBACK = 220
+comptime A_GIT_LOG_SELECT = 221
+comptime A_GIT_LOG_FILTER = 222
+comptime A_GIT_BRANCH_PICK = 223
+comptime A_GIT_COMMIT_FILE = 224
+comptime A_GIT_LOCAL_TOGGLE = 225
+comptime A_GIT_REMOTE_TOGGLE = 226
 
 
 @fieldwise_init

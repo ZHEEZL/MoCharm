@@ -39,6 +39,7 @@ from src.ui.model import (
     POPUP_THEME,
     LEFT_PROJECT,
     LEFT_STRUCTURE,
+    LEFT_GIT,
     BOT_PROBLEMS,
     BOT_RUN,
     BOT_TERMINAL,
@@ -55,6 +56,7 @@ from src.ui.model import (
     A_MENU_RUN,
     A_MENU_TOOLS,
     A_MENU_GIT,
+    A_MENU_WINDOW,
     A_MENU_HELP,
     A_RUN,
     A_BUILD,
@@ -224,6 +226,19 @@ from src.ui.model import (
     A_UNFOLD_ALL,
     A_RELOAD_DISK,
     A_INSTALL_MOJO,
+    A_GIT_CHECK,
+    A_GIT_CHECK_ALL,
+    A_GIT_AMEND,
+    A_GIT_COMMIT_PUSH,
+    A_GIT_PUSH,
+    A_GIT_PULL,
+    A_GIT_ROLLBACK,
+    A_GIT_LOG_SELECT,
+    A_GIT_LOG_FILTER,
+    A_GIT_BRANCH_PICK,
+    A_GIT_COMMIT_FILE,
+    A_GIT_LOCAL_TOGGLE,
+    A_GIT_REMOTE_TOGGLE,
     Tab,
     Hit,
     PopupItem,
@@ -313,7 +328,21 @@ from src.plugins.manager import (
     user_plugins_dir,
     decode_plugin_escapes,
 )
-from src.git.repo import GitState, empty_git, refresh_git, git_diff, git_stage_all, git_commit
+from src.git.repo import (
+    GitState,
+    GitFile,
+    GitCommit,
+    empty_git,
+    refresh_git,
+    git_commit_files,
+    git_diff,
+    git_stage_all,
+    git_rollback_file,
+    git_commit_checked,
+    git_commit,
+    git_push,
+    git_pull,
+)
 from src.compiler.sdk import Sdk, detect_sdk
 from src.compiler.runner import (
     Job,
@@ -634,7 +663,7 @@ struct App(Movable):
     # Search Everywhere palette
     var palette_query: String
     var palette_items: List[PaletteItem]
-    # Git panel
+    # Git Commit sidebar & PyCharm Git Log panel
     var git: GitState
     var git_sel: Int
     var git_diff_text: String
@@ -642,6 +671,16 @@ struct App(Movable):
     var git_msg_focus: Bool
     var git_scroll: Int
     var git_diff_scroll: Int
+    var git_amend: Bool
+    var git_log_sel: Int
+    var git_log_scroll: Int
+    var git_log_filter: String
+    var git_log_filter_focus: Bool
+    var git_branch_filter: String
+    var git_local_open: Bool
+    var git_remote_open: Bool
+    var git_commit_changed: List[GitFile]
+    var git_commit_files_scroll: Int
     # LLVM IR / ASM viewer
     var emit_is_asm: Bool
     var emit_text: String
@@ -826,6 +865,16 @@ struct App(Movable):
         self.git_msg_focus = False
         self.git_scroll = 0
         self.git_diff_scroll = 0
+        self.git_amend = False
+        self.git_log_sel = -1
+        self.git_log_scroll = 0
+        self.git_log_filter = ""
+        self.git_log_filter_focus = False
+        self.git_branch_filter = ""
+        self.git_local_open = True
+        self.git_remote_open = True
+        self.git_commit_changed = List[GitFile]()
+        self.git_commit_files_scroll = 0
         self.emit_is_asm = False
         self.emit_text = ""
         self.emit_path = ""
@@ -1568,8 +1617,9 @@ struct App(Movable):
     def _refresh_git_now(mut self) -> None:
         if self.project.root.byte_length() == 0:
             self.git = empty_git()
+            self.git_commit_changed = List[GitFile]()
             return
-        self.git = refresh_git(self.project.root)
+        self.git = refresh_git(self.project.root, self.git_branch_filter)
         self.git_check_ms = host.time_ms()
         if self.git_sel >= len(self.git.files):
             self.git_sel = len(self.git.files) - 1
@@ -1577,6 +1627,12 @@ struct App(Movable):
             self.git_diff_text = git_diff(self.project.root, self.git.files[self.git_sel].path)
         else:
             self.git_diff_text = ""
+        if self.git_log_sel >= len(self.git.commits):
+            self.git_log_sel = len(self.git.commits) - 1
+        if self.git_log_sel >= 0 and self.git_log_sel < len(self.git.commits):
+            self.git_commit_changed = git_commit_files(self.project.root, self.git.commits[self.git_log_sel].hash)
+        else:
+            self.git_commit_changed = List[GitFile]()
 
     def _set_project(mut self, root: String) -> None:
         var r = self._abs_path(root)
@@ -3030,18 +3086,87 @@ struct App(Movable):
                         any_pl = True
                     items.append(PopupItem(pl.action_label, pl.kind, A_PLUG_RUN, k, True, 0))
         elif which == 8:  # Git
-            items.append(menu_item("Open Git Tool Window", "", A_GIT_WIDGET))
-            items.append(menu_item("Refresh Git Status", "", A_GIT_REFRESH))
+            items.append(PopupItem("Commit...", "", A_LEFT_TAB, LEFT_GIT, True, 0))
+            items.append(menu_item("Open Git Log", "", A_GIT_WIDGET))
             items.append(menu_sep())
+            items.append(PopupItem("Pull", "", A_GIT_PULL, 0, self.git.is_repo, 0))
+            items.append(PopupItem("Push...", "", A_GIT_PUSH, 0, self.git.is_repo, 0))
+            items.append(menu_sep())
+            items.append(menu_item("Refresh Git Status", "", A_GIT_REFRESH))
             items.append(PopupItem("Stage All Changes", "", A_GIT_STAGE_ALL, 0, self.git.is_repo and len(self.git.files) > 0, 0))
             items.append(menu_item("Clone Repository...", "", A_START_CLONE))
-        else:  # Help (9)
+        elif which == 9:  # Window
+            items.append(menu_item("Split Vertically", "", A_TOGGLE_SPLIT))
+            items.append(menu_item("Toggle Project / Commit Sidebar", "", A_TOGGLE_SIDEBAR))
+            items.append(menu_item("Toggle Bottom Tool Window", "Ctrl+J", A_TOGGLE_PANEL))
+            items.append(menu_sep())
+            items.append(menu_item("Close Active Tab", "Ctrl+W", A_CLOSE_TAB))
+            items.append(menu_item("Return to Welcome Screen", "", A_RETURN_WELCOME))
+        elif which == 20:  # PyCharm Dark Editor Right-Click Context Menu!
+            var fname = self.tabs[self.active].name if ed else "File"
+            items.append(PopupItem("Show Context Actions", "Alt+Enter", A_QUICK_FIX, 0, ed, 0))
+            items.append(menu_sep())
+            items.append(PopupItem("Cut", "Ctrl+X", A_CUT, 0, ed, 0))
+            items.append(PopupItem("Copy", "Ctrl+C", A_COPY, 0, ed, 0))
+            items.append(PopupItem("Paste", "Ctrl+V", A_PASTE, 0, ed, 0))
+            items.append(menu_sep())
+            items.append(PopupItem("Find Usages", "Shift+F12", A_FIND_USAGES, 0, ed, 0))
+            items.append(PopupItem("Go to Declaration", "F12", A_GOTO_DEF, 0, ed, 0))
+            items.append(PopupItem("Quick Documentation", "Ctrl+K", A_HOVER_DOC, 0, ed, 0))
+            items.append(menu_sep())
+            items.append(PopupItem("Collapse All Folds", "", A_FOLD_ALL, 0, ed, 0))
+            items.append(PopupItem("Expand All Folds", "", A_UNFOLD_ALL, 0, ed, 0))
+            items.append(menu_sep())
+            items.append(PopupItem("Rename...", "F2", A_RENAME_OPEN, 0, ed, 0))
+            items.append(PopupItem("Reformat Code", "Ctrl+Alt+L", A_FORMAT_DOC, 0, ed, 0))
+            items.append(PopupItem("Comment with Line Comment", "Ctrl+/", A_COMMENT_LINE, 0, ed, 0))
+            items.append(menu_sep())
+            items.append(PopupItem("Run '" + fname + "'", "F5", A_RUN, 0, not self.job_active(), 0))
+            items.append(PopupItem("Build Executable", "Ctrl+B", A_BUILD, 0, not self.job_active(), 0))
+            items.append(PopupItem("Emit LLVM IR", "", A_EMIT_LLVM, 0, ed and not self.job_active(), 0))
+            items.append(PopupItem("Emit Assembly (ASM)", "", A_EMIT_ASM, 0, ed and not self.job_active(), 0))
+            items.append(menu_sep())
+            items.append(PopupItem("Git: Open Log", "", A_GIT_WIDGET, 0, True, 0))
+            items.append(PopupItem("Git: Commit Changes", "", A_LEFT_TAB, LEFT_GIT, True, 0))
+        else:  # Help (10)
             items.append(menu_item("Search Everywhere / Actions", "Ctrl+E", A_PALETTE_OPEN))
-            items.append(menu_item("Keymap Reference", "", A_SETTINGS))
+            items.append(menu_item("Settings / Keymap...", "Ctrl+Alt+S", A_SETTINGS))
             items.append(menu_sep())
             items.append(menu_item("moJoJo on GitHub", "", A_GITHUB))
             items.append(menu_item("About moJoJo", "F1", A_ABOUT))
         return items^
+
+    def open_editor_context_menu(mut self, x_in: Int, y_in: Int) -> None:
+        if self.popup_kind > 0:
+            host.popup_hide()
+        var items = self._menu_items(20)
+        var w = 276
+        var h = 12
+        var c = Canvas(0, self.theme)
+        for k in range(len(items)):
+            if items[k].kind == 1:
+                h += 9
+            else:
+                h += 26
+                var tw = c.text_w(items[k].label, 12.5, 400) + c.text_w(items[k].shortcut, 11.5, 400)
+                if tw + 60 > w:
+                    w = tw + 60
+        w = clamp_int(w, 220, max(220, self.w - 16))
+        var x = clamp_int(x_in, 8, max(8, self.w - 8 - w))
+        var y = y_in
+        if y + h > self.h - 8:
+            y = max(8, self.h - 8 - h)
+        self.popup_items = items^
+        self.popup_kind = POPUP_MENU
+        self.menu_which = 20
+        self.popup_x = x
+        self.popup_y = y
+        self.popup_w = w
+        self.popup_h = h
+        self.popup_hot = -1
+        host.popup_show(x, y, w, h)
+        self.draw_popup()
+        self.dirty = True
 
     def open_menu(mut self, which: Int, anchor_x: Int) -> None:
         if self.popup_kind > 0:
@@ -3062,7 +3187,7 @@ struct App(Movable):
                     w = tw + 64
         w = clamp_int(w, 180, max(180, self.w - 16))
         var x = clamp_int(anchor_x, 8, max(8, self.w - 8 - w))
-        var y = HEADER_H + (26 if self.menu_strip_open else 0) + 1
+        var y = HEADER_H + 1
         if y + h > self.h - 8:
             y = max(8, self.h - 8 - h)
         self.popup_items = items^
@@ -3150,12 +3275,13 @@ struct App(Movable):
             host.popup_hide()
         var items = List[PopupItem]()
         items.append(PopupItem("Project Files", "", A_LEFT_TAB, LEFT_PROJECT, True, 2))
+        items.append(PopupItem("Commit", "", A_LEFT_TAB, LEFT_GIT, True, 2))
         items.append(PopupItem("Structure Outline", "", A_LEFT_TAB, LEFT_STRUCTURE, True, 2))
         items.append(menu_sep())
         items.append(PopupItem("Open Folder...", "", A_OPEN_FOLDER, 0, True, 0))
         items.append(PopupItem("Refresh Tree", "", A_REFRESH_TREE, 0, True, 0))
         var w = 196
-        var h = 12 + 4 * 26 + 9
+        var h = 12 + 5 * 26 + 9
         var x = clamp_int(anchor_x, 8, max(8, self.w - 8 - w))
         var y = clamp_int(anchor_y, HEADER_H + 4, max(HEADER_H + 4, self.h - h - 8))
         self.popup_items = items^
@@ -3373,6 +3499,8 @@ struct App(Movable):
                 self.left_tab = arg
                 if arg == LEFT_STRUCTURE:
                     self._refresh_outline()
+                elif arg == LEFT_GIT:
+                    self._refresh_git_now()
             self.settings.sidebar_open = self.sidebar_open
             save_settings(self.settings)
             self.dirty = True
@@ -3794,31 +3922,123 @@ struct App(Movable):
             self._term_start()
         elif action == A_GIT_REFRESH:
             self._refresh_git_now()
+            self.status_msg = "Git refreshed"
             self.dirty = True
         elif action == A_GIT_FILE:
             if arg >= 0 and arg < len(self.git.files):
                 self.git_sel = arg
                 self.git_diff_scroll = 0
                 self.git_diff_text = git_diff(self.project.root, self.git.files[arg].path)
+                var fp = join(self.project.root, self.git.files[arg].path)
+                if host.fs_exists(fp):
+                    self.open_path(fp)
                 self.dirty = True
+        elif action == A_GIT_CHECK:
+            if arg >= 0 and arg < len(self.git.files):
+                self.git.files[arg].checked = not self.git.files[arg].checked
+                self.dirty = True
+        elif action == A_GIT_CHECK_ALL:
+            var all_on = True
+            for k in range(len(self.git.files)):
+                if not self.git.files[k].checked:
+                    all_on = False
+                    break
+            for k in range(len(self.git.files)):
+                self.git.files[k].checked = not all_on
+            self.dirty = True
+        elif action == A_GIT_AMEND:
+            self.git_amend = not self.git_amend
+            self.dirty = True
         elif action == A_GIT_STAGE_ALL:
             var r = git_stage_all(self.project.root)
             self.status_msg = r[1]
             self._refresh_git_now()
             self.dirty = True
+        elif action == A_GIT_ROLLBACK:
+            if self.git_sel >= 0 and self.git_sel < len(self.git.files):
+                var rp = self.git.files[self.git_sel].path
+                var okc = host.confirm("Rollback Changes", "Discard local changes to:\n" + rp + "?")
+                if okc == 1:
+                    var r = git_rollback_file(self.project.root, rp)
+                    self.status_msg = r[1]
+                    self._refresh_git_now()
+                    self.dirty = True
+            else:
+                self.status_msg = "Select a modified file first"
+                self.dirty = True
         elif action == A_GIT_COMMIT:
-            var r = git_commit(self.project.root, self.git_msg_text)
+            var r = git_commit_checked(self.project.root, self.git.files, self.git_msg_text, self.git_amend)
             self.status_msg = r[1]
             if r[0]:
                 self.git_msg_text = ""
                 self.git_msg_focus = False
+                self.git_amend = False
+            self._refresh_git_now()
+            self.dirty = True
+        elif action == A_GIT_COMMIT_PUSH:
+            var r = git_commit_checked(self.project.root, self.git.files, self.git_msg_text, self.git_amend)
+            self.status_msg = r[1]
+            if r[0]:
+                self.git_msg_text = ""
+                self.git_msg_focus = False
+                self.git_amend = False
+                var pr = git_push(self.project.root)
+                self.status_msg = pr[1]
+            self._refresh_git_now()
+            self.dirty = True
+        elif action == A_GIT_PUSH:
+            var r = git_push(self.project.root)
+            self.status_msg = r[1]
+            self._refresh_git_now()
+            self.dirty = True
+        elif action == A_GIT_PULL:
+            var r = git_pull(self.project.root)
+            self.status_msg = r[1]
             self._refresh_git_now()
             self.dirty = True
         elif action == A_GIT_MSG_FIELD:
             self.git_msg_focus = True
+            self.git_log_filter_focus = False
             self.search_focus = False
             self.term_focus = False
             host.focus_main()
+            self.dirty = True
+        elif action == A_GIT_LOG_FILTER:
+            self.git_log_filter_focus = True
+            self.git_msg_focus = False
+            self.search_focus = False
+            self.term_focus = False
+            host.focus_main()
+            self.dirty = True
+        elif action == A_GIT_LOG_SELECT:
+            if arg >= 0 and arg < len(self.git.commits):
+                self.git_log_sel = arg
+                self.git_commit_files_scroll = 0
+                self.git_commit_changed = git_commit_files(self.project.root, self.git.commits[arg].hash)
+                self.dirty = True
+        elif action == A_GIT_COMMIT_FILE:
+            if arg >= 0 and arg < len(self.git_commit_changed):
+                var fp = join(self.project.root, self.git_commit_changed[arg].path)
+                if host.fs_exists(fp):
+                    self.open_path(fp)
+        elif action == A_GIT_BRANCH_PICK:
+            if arg < 0:
+                self.git_branch_filter = ""
+            elif arg < len(self.git.local_branches):
+                self.git_branch_filter = self.git.local_branches[arg]
+            else:
+                var ri = arg - len(self.git.local_branches)
+                if ri >= 0 and ri < len(self.git.remote_branches):
+                    self.git_branch_filter = self.git.remote_branches[ri]
+            self.git_log_sel = -1
+            self.git_log_scroll = 0
+            self._refresh_git_now()
+            self.dirty = True
+        elif action == A_GIT_LOCAL_TOGGLE:
+            self.git_local_open = not self.git_local_open
+            self.dirty = True
+        elif action == A_GIT_REMOTE_TOGGLE:
+            self.git_remote_open = not self.git_remote_open
             self.dirty = True
         elif action == A_EMIT_LLVM:
             self._start_emit(False)
@@ -4099,20 +4319,22 @@ struct App(Movable):
 
     def _on_wheel(mut self, x: Int, y: Int, delta: Int) -> None:
         var step = -3 if delta > 0 else 3
-        var body_top = HEADER_H + (26 if self.menu_strip_open else 0) + ISLAND_GAP
-        var body_bottom = self.h - SB_H - ISLAND_GAP
-        var ed_x = STRIPE_W + ISLAND_GAP + (self.sidebar_w + ISLAND_GAP if (self.sidebar_open and self.w >= 760) else 0)
+        var body_top = HEADER_H
+        var body_bottom = self.h - SB_H
+        var ed_x = STRIPE_W + (self.sidebar_w if (self.sidebar_open and self.w >= 760) else 0)
         # Left tool window scroll
         if self.sidebar_open and x >= STRIPE_W and x < ed_x and y >= body_top and y < body_bottom:
             if self.left_tab == LEFT_PROJECT:
                 self.tree_scroll = max(0, self.tree_scroll + step)
+            elif self.left_tab == LEFT_GIT:
+                self.git_scroll = max(0, self.git_scroll + step)
             else:
                 self.struct_scroll = max(0, self.struct_scroll + step)
             self.dirty = True
             return
         # Bottom tool window scroll
         var panel_y = body_bottom - self.panel_h_cur
-        if self.panel_open and x >= ed_x and y >= panel_y and y < body_bottom:
+        if self.panel_open and x >= STRIPE_W and y >= panel_y and y < body_bottom:
             if self.bottom_tab == BOT_PROBLEMS:
                 self.diag_scroll = max(0, self.diag_scroll + step)
             elif self.bottom_tab == BOT_RUN:
@@ -4124,10 +4346,11 @@ struct App(Movable):
             elif self.bottom_tab == BOT_SEARCH:
                 self.search_scroll = max(0, self.search_scroll + step)
             elif self.bottom_tab == BOT_GIT:
-                if x < ed_x + 260:
-                    self.git_scroll = max(0, self.git_scroll + step)
+                var ws_w = max(200, self.w - STRIPE_W - RIGHT_STRIPE_W)
+                if x > STRIPE_W + ws_w - 280:
+                    self.git_commit_files_scroll = max(0, self.git_commit_files_scroll + step)
                 else:
-                    self.git_diff_scroll = max(0, self.git_diff_scroll + step)
+                    self.git_log_scroll = max(0, self.git_log_scroll + step)
             elif self.bottom_tab == BOT_EMIT:
                 self.emit_scroll = max(0, self.emit_scroll + step)
             self.dirty = True
@@ -4137,15 +4360,20 @@ struct App(Movable):
         self.my = y
         if self.popup_kind == POPUP_COMPLETE or self.popup_kind == POPUP_HOVER or self.popup_kind == POPUP_SIG:
             self.close_popup()
+        if btn == 1:
+            if self.has_tab() and x >= self.sci_x and x < self.sci_x + self.sci_w + VSCROLL_W and y >= self.sci_y and y < self.sci_y + self.sci_h:
+                self.open_editor_context_menu(x, y)
+            return
         if btn != 0:
             return
         var idx = find_hit(self.hits, x, y)
         if idx < 0:
-            if self.find_focus != 0 or self.search_focus or self.term_focus or self.git_msg_focus:
+            if self.find_focus != 0 or self.search_focus or self.term_focus or self.git_msg_focus or self.git_log_filter_focus:
                 self.find_focus = 0
                 self.search_focus = False
                 self.term_focus = False
                 self.git_msg_focus = False
+                self.git_log_filter_focus = False
                 self.dirty = True
             return
         var h = self.hits[idx].copy()
@@ -4153,8 +4381,10 @@ struct App(Movable):
             self.search_focus = False
         if h.action != A_TERM_FIELD and h.action != A_TERM_CLEAR and h.action != A_TERM_RESTART:
             self.term_focus = False
-        if h.action != A_GIT_MSG_FIELD and h.action != A_GIT_COMMIT and h.action != A_GIT_STAGE_ALL:
+        if h.action != A_GIT_MSG_FIELD and h.action != A_GIT_COMMIT and h.action != A_GIT_COMMIT_PUSH and h.action != A_GIT_AMEND and h.action != A_GIT_STAGE_ALL:
             self.git_msg_focus = False
+        if h.action != A_GIT_LOG_FILTER:
+            self.git_log_filter_focus = False
         if h.action != A_FIND_FIELD and h.action != A_REPL_FIELD and h.action != A_FIND_CASE and h.action != A_FIND_REGEX and h.action != A_FIND_NEXT and h.action != A_FIND_PREV and h.action != A_FIND_CLOSE and h.action != A_REPLACE_ONE and h.action != A_REPLACE_ALL:
             self.find_focus = 0
         if h.action == A_DRAG_SIDEBAR:
@@ -4247,6 +4477,8 @@ struct App(Movable):
             if idx >= 0 and self.popup_items[idx].enabled and self.popup_items[idx].kind != 1 and self.popup_items[idx].kind != 3:
                 var act = self.popup_items[idx].action
                 var arg = self.popup_items[idx].arg
+                if self.popup_kind == POPUP_MENU and self.menu_which < 20 and self.menu_strip_open:
+                    self.menu_strip_open = False
                 self.close_popup()
                 self._dispatch(act, arg)
             return
@@ -4350,9 +4582,15 @@ struct App(Movable):
                 self.term_input = utf8_append(self.term_input, cp)
                 self.dirty = True
             return
-        if self.popup_kind == 0 and self.git_msg_focus and self.bottom_tab == BOT_GIT:
+        if self.popup_kind == 0 and self.git_msg_focus and (self.left_tab == LEFT_GIT or self.bottom_tab == BOT_GIT):
             if cp >= 32 and cp != 127:
                 self.git_msg_text = utf8_append(self.git_msg_text, cp)
+                self.dirty = True
+            return
+        if self.popup_kind == 0 and self.git_log_filter_focus and self.bottom_tab == BOT_GIT:
+            if cp >= 32 and cp != 127:
+                self.git_log_filter = utf8_append(self.git_log_filter, cp)
+                self.git_log_scroll = 0
                 self.dirty = True
             return
         if self.popup_kind == 0 and self.search_focus and self.bottom_tab == BOT_SEARCH:
@@ -4520,7 +4758,7 @@ struct App(Movable):
                 return
             if not ctrl:
                 return
-        if self.git_msg_focus and self.bottom_tab == BOT_GIT:
+        if self.git_msg_focus and (self.left_tab == LEFT_GIT or self.bottom_tab == BOT_GIT):
             if vk == host.VK_ESCAPE:
                 self.git_msg_focus = False
                 self.dirty = True
@@ -4534,6 +4772,23 @@ struct App(Movable):
                 return
             if not ctrl:
                 return
+        if self.git_log_filter_focus and self.bottom_tab == BOT_GIT:
+            if vk == host.VK_ESCAPE:
+                self.git_log_filter = ""
+                self.git_log_filter_focus = False
+                self.dirty = True
+                return
+            if vk == host.VK_BACK:
+                self.git_log_filter = utf8_pop(self.git_log_filter)
+                self.git_log_scroll = 0
+                self.dirty = True
+                return
+            if not ctrl:
+                return
+        if vk == host.VK_ESCAPE and self.menu_strip_open:
+            self.menu_strip_open = False
+            self.dirty = True
+            return
         if self.search_focus and self.bottom_tab == BOT_SEARCH:
             if vk == host.VK_ESCAPE:
                 self.search_focus = False
@@ -5124,44 +5379,14 @@ struct App(Movable):
         c.rect(0, 0, self.w, self.h, th.bg)
 
         # --- 1) PyCharm 2025.2.4 Integrated Main Header (38px, crisp 1px bottom hairline)
+        # Clicking Hamburger (≡) expands the Menu Bar INLINE inside this same 38px header!
         var hdr_cy = HEADER_H // 2
-        # Exact PyCharm order: Logo FIRST -> Hamburger -> Project Switcher -> Git Branch
         var hx = 9
         icons.logo(c, hx + 11, hdr_cy, 22)
+        if self.menu_strip_open:
+            self.hits.append(Hit(hx, 4, 24, 30, A_HAMBURGER, 0))
+            host.header_exclude(hx, 4, 24, 30)
         hx += 32
-        self._hdr_icon_btn(c, hx, 5, 28, 28, icons.ICON_MENU, th.text if self.menu_strip_open else th.text_soft, A_HAMBURGER, 0, self.menu_strip_open)
-        hx += 34
-        # Flat borderless Project switcher widget ([badge] name ⌄)
-        var pname = self.project.name() if self.project.root.byte_length() > 0 else "No Project"
-        var ptw = min(180, c.text_w(pname, 12.5, 500))
-        var pw = 30 + ptw + 20
-        var phov = self._cur_hov(hx, 5, pw, 28)
-        if phov or self.popup_kind == POPUP_PROJECTS:
-            c.rect(hx, 5, pw, 28, th.hover, 6)
-        var bcols = project_badge_colors(pname)
-        icons.project_badge(c, hx + 6, 9, 20, project_initials(pname), bcols[0], bcols[1])
-        c.text(pname, hx + 31, 5, ptw + 4, 28, 12.5, 500, th.text, LEFT | VCENTER | ELLIPSIS)
-        icons.draw_icon(c, icons.ICON_CHEV_DOWN, hx + pw - 10, hdr_cy, 9, th.text_soft)
-        self.hits.append(Hit(hx, 5, pw, 28, A_PROJECT_POPUP, hx))
-        host.header_exclude(hx, 5, pw, 28)
-        hx += pw + 4
-
-        # Flat borderless Git branch widget (⎇ branch ⌄)
-        if self.git.is_repo:
-            var bname = self.git.branch
-            var btw = min(130, c.text_w(bname, 12.0, 400))
-            var gw = 24 + btw + (12 if len(self.git.files) > 0 else 0) + 16
-            if hx + gw < self.w - 360:
-                var ghov = self._cur_hov(hx, 5, gw, 28)
-                if ghov:
-                    c.rect(hx, 5, gw, 28, th.hover, 6)
-                icons.draw_icon(c, icons.ICON_GIT, hx + 12, hdr_cy, 13, th.text_soft)
-                c.text(bname, hx + 23, 5, btw + 2, 28, 12.0, 400, th.text, LEFT | VCENTER | ELLIPSIS)
-                if len(self.git.files) > 0:
-                    c.circle(hx + 23 + btw + 6, hdr_cy, 2, th.accent)
-                icons.draw_icon(c, icons.ICON_CHEV_DOWN, hx + gw - 9, hdr_cy, 9, th.text_soft)
-                self.hits.append(Hit(hx, 5, gw, 28, A_GIT_WIDGET, 0))
-                host.header_exclude(hx, 5, gw, 28)
 
         # Right cluster: Native Win11 Caption buttons (46x38 flush right)
         var cap_w = 46
@@ -5197,45 +5422,8 @@ struct App(Movable):
         self._hdr_icon_btn(c, rx, 5, 28, 28, icons.ICON_SEARCH, th.accent if self.popup_kind == POPUP_PALETTE else th.text_soft, A_PALETTE_OPEN, 0, self.popup_kind == POPUP_PALETTE)
         rx -= 18
 
-        # PyCharm 2025 Run Widget Cluster (flat text config + hollow green Play + Build + Stop/More)
-        var running = self.job_active()
-        rx -= 26
-        self._hdr_icon_btn(c, rx, 5, 26, 28, icons.ICON_MORE_VERT, th.text_soft, A_MENU_RUN, rx - 180, False)
-        if running:
-            rx -= 28
-            self._hdr_icon_btn(c, rx, 5, 28, 28, icons.ICON_STOP, th.stop_red, A_STOP, 0, False)
-        rx -= 30
-        self._hdr_icon_btn(c, rx, 5, 28, 28, icons.ICON_BUILD, th.text_soft if not running else th.text_dim, A_BUILD, 0, False)
-        rx -= 30
-        self._hdr_icon_btn(c, rx, 5, 28, 28, icons.ICON_RUN_HOLLOW, th.run_green if not running else th.text_dim, A_RUN, 0, False)
-        rx -= 6
-        # Flat borderless Run Config dropdown (PyCharm 2025 style: "Current File ⌄" / "Release ⌄")
-        var cfg_txt = "Current File" if self.settings.config == 0 else "Release"
-        var cfg_tw = c.text_w(cfg_txt, 12.0, 500)
-        var cfg_w = cfg_tw + 26
-        var cfg_x = rx - cfg_w
-        var chov = self._cur_hov(cfg_x, 5, cfg_w, 28)
-        if chov or self.popup_kind == POPUP_CONFIG:
-            c.rect(cfg_x, 5, cfg_w, 28, th.hover, 6)
-        c.text(cfg_txt, cfg_x + 8, 5, cfg_tw + 2, 28, 12.0, 500, th.text, LEFT | VCENTER)
-        icons.draw_icon(c, icons.ICON_CHEV_DOWN, cfg_x + cfg_w - 10, hdr_cy, 9, th.text_soft)
-        self.hits.append(Hit(cfg_x, 5, cfg_w, 28, A_CONFIG_COMBO, cfg_x))
-        host.header_exclude(cfg_x, 5, cfg_w, 28)
-
-        if running:
-            var sp_x = cfg_x - 20
-            var ang = Float32((self.frame_no * 18) % 360)
-            c.circle_f(Float32(sp_x), Float32(hdr_cy), Float32(6.0), with_alpha(th.accent, 65), Float32(1.8))
-            c.arc(sp_x, hdr_cy, 6, ang, Float32(250.0), th.accent, 2)
-
-        # Crisp 1px header bottom divider across entire window
-        c.line(0, HEADER_H - 1, self.w, HEADER_H - 1, th.border)
-
-        # PyCharm Full Main Menu Bar (26px, seamless below 38px header, toggleable via ≡ or View)
-        var top_y = HEADER_H
         if self.menu_strip_open:
-            c.rect(0, top_y, self.w, 26, th.bg)
-            c.line(0, top_y + 25, self.w, top_y + 25, th.border)
+            # PyCharm Inline Expanded Menu Bar (replaces Project/Branch/Run inside the 38px header!)
             var mlabels = List[String]()
             mlabels.append("File")
             mlabels.append("Edit")
@@ -5246,22 +5434,91 @@ struct App(Movable):
             mlabels.append("Run")
             mlabels.append("Tools")
             mlabels.append("Git")
+            mlabels.append("Window")
             mlabels.append("Help")
-            var mx0 = 10
+            var mx0 = hx + 2
+            var max_mx = rx - 8
             for mi in range(len(mlabels)):
-                var lw = c.text_w(mlabels[mi], 12.0, 400) + 16
-                if mx0 + lw > self.w - 10:
+                var lw = c.text_w(mlabels[mi], 12.5, 400) + 18
+                if mx0 + lw > max_mx:
                     break
                 var is_open = self.popup_kind == POPUP_MENU and self.menu_which == mi
-                var mhov = self._cur_hov(mx0, top_y + 2, lw, 22)
+                var mhov = self._cur_hov(mx0, 5, lw, 28)
                 if is_open:
-                    c.rect(mx0, top_y + 2, lw, 22, th.active, 4)
+                    c.rect(mx0, 5, lw, 28, th.active, 6)
                 elif mhov:
-                    c.rect(mx0, top_y + 2, lw, 22, th.hover, 4)
-                c.text(mlabels[mi], mx0, top_y + 2, lw, 22, 12.0, 500 if is_open else 400, th.text if (is_open or mhov) else th.text_soft, CENTER | VCENTER)
-                self.hits.append(Hit(mx0, top_y + 2, lw, 22, A_MENU_FILE + mi, mx0))
-                mx0 += lw + 1
-            top_y += 26
+                    c.rect(mx0, 5, lw, 28, th.hover, 6)
+                c.text(mlabels[mi], mx0, 5, lw, 28, 12.5, 500 if is_open else 400, th.text if (is_open or mhov) else th.text_soft, CENTER | VCENTER)
+                self.hits.append(Hit(mx0, 5, lw, 28, A_MENU_FILE + mi, mx0))
+                host.header_exclude(mx0, 5, lw, 28)
+                mx0 += lw + 2
+        else:
+            # Compact PyCharm New UI Header: Hamburger -> Project Switcher -> Git Branch -> Run Cluster
+            self._hdr_icon_btn(c, hx, 5, 28, 28, icons.ICON_MENU, th.text_soft, A_HAMBURGER, 0, False)
+            hx += 34
+            var pname = self.project.name() if self.project.root.byte_length() > 0 else "No Project"
+            var ptw = min(180, c.text_w(pname, 12.5, 500))
+            var pw = 30 + ptw + 20
+            var phov = self._cur_hov(hx, 5, pw, 28)
+            if phov or self.popup_kind == POPUP_PROJECTS:
+                c.rect(hx, 5, pw, 28, th.hover, 6)
+            var bcols = project_badge_colors(pname)
+            icons.project_badge(c, hx + 6, 9, 20, project_initials(pname), bcols[0], bcols[1])
+            c.text(pname, hx + 31, 5, ptw + 4, 28, 12.5, 500, th.text, LEFT | VCENTER | ELLIPSIS)
+            icons.draw_icon(c, icons.ICON_CHEV_DOWN, hx + pw - 10, hdr_cy, 9, th.text_soft)
+            self.hits.append(Hit(hx, 5, pw, 28, A_PROJECT_POPUP, hx))
+            host.header_exclude(hx, 5, pw, 28)
+            hx += pw + 4
+
+            if self.git.is_repo:
+                var bname = self.git.branch
+                var btw = min(130, c.text_w(bname, 12.0, 400))
+                var gw = 24 + btw + (12 if len(self.git.files) > 0 else 0) + 16
+                if hx + gw < self.w - 360:
+                    var ghov = self._cur_hov(hx, 5, gw, 28)
+                    if ghov:
+                        c.rect(hx, 5, gw, 28, th.hover, 6)
+                    icons.draw_icon(c, icons.ICON_GIT, hx + 12, hdr_cy, 13, th.text_soft)
+                    c.text(bname, hx + 23, 5, btw + 2, 28, 12.0, 400, th.text, LEFT | VCENTER | ELLIPSIS)
+                    if len(self.git.files) > 0:
+                        c.circle(hx + 23 + btw + 6, hdr_cy, 2, th.accent)
+                    icons.draw_icon(c, icons.ICON_CHEV_DOWN, hx + gw - 9, hdr_cy, 9, th.text_soft)
+                    self.hits.append(Hit(hx, 5, gw, 28, A_GIT_WIDGET, 0))
+                    host.header_exclude(hx, 5, gw, 28)
+
+            # PyCharm 2025 Run Widget Cluster
+            var running = self.job_active()
+            rx -= 26
+            self._hdr_icon_btn(c, rx, 5, 26, 28, icons.ICON_MORE_VERT, th.text_soft, A_MENU_RUN, rx - 180, False)
+            if running:
+                rx -= 28
+                self._hdr_icon_btn(c, rx, 5, 28, 28, icons.ICON_STOP, th.stop_red, A_STOP, 0, False)
+            rx -= 30
+            self._hdr_icon_btn(c, rx, 5, 28, 28, icons.ICON_BUILD, th.text_soft if not running else th.text_dim, A_BUILD, 0, False)
+            rx -= 30
+            self._hdr_icon_btn(c, rx, 5, 28, 28, icons.ICON_RUN_HOLLOW, th.run_green if not running else th.text_dim, A_RUN, 0, False)
+            rx -= 6
+            var cfg_txt = "Current File" if self.settings.config == 0 else "Release"
+            var cfg_tw = c.text_w(cfg_txt, 12.0, 500)
+            var cfg_w = cfg_tw + 26
+            var cfg_x = rx - cfg_w
+            var chov = self._cur_hov(cfg_x, 5, cfg_w, 28)
+            if chov or self.popup_kind == POPUP_CONFIG:
+                c.rect(cfg_x, 5, cfg_w, 28, th.hover, 6)
+            c.text(cfg_txt, cfg_x + 8, 5, cfg_tw + 2, 28, 12.0, 500, th.text, LEFT | VCENTER)
+            icons.draw_icon(c, icons.ICON_CHEV_DOWN, cfg_x + cfg_w - 10, hdr_cy, 9, th.text_soft)
+            self.hits.append(Hit(cfg_x, 5, cfg_w, 28, A_CONFIG_COMBO, cfg_x))
+            host.header_exclude(cfg_x, 5, cfg_w, 28)
+
+            if running:
+                var sp_x = cfg_x - 20
+                var ang = Float32((self.frame_no * 18) % 360)
+                c.circle_f(Float32(sp_x), Float32(hdr_cy), Float32(6.0), with_alpha(th.accent, 65), Float32(1.8))
+                c.arc(sp_x, hdr_cy, 6, ang, Float32(250.0), th.accent, 2)
+
+        # Crisp 1px header bottom divider across entire window
+        c.line(0, HEADER_H - 1, self.w, HEADER_H - 1, th.border)
+        var top_y = HEADER_H
 
         # --- Seamless edge-to-edge workspace geometry (ZERO gaps / floating cards!)
         var body_top = top_y
@@ -5292,21 +5549,28 @@ struct App(Movable):
         lt_icons.append(icons.ICON_MORE_HORIZ)
         for i in range(len(lt_icons)):
             var iy = body_top + 6 + i * 38
-            var sel = (i == 0 and eff_sidebar and self.left_tab == LEFT_PROJECT) or (i == 3 and eff_sidebar and self.left_tab == LEFT_STRUCTURE) or (i == 2 and self.panel_open and self.bottom_tab == BOT_GIT)
+            var sel = (
+                (i == 0 and eff_sidebar and self.left_tab == LEFT_PROJECT)
+                or (i == 1 and eff_sidebar and self.left_tab == LEFT_GIT)
+                or (i == 3 and eff_sidebar and self.left_tab == LEFT_STRUCTURE)
+                or (i == 2 and self.panel_open and self.bottom_tab == BOT_GIT)
+            )
             var hov = self._cur_hov(4, iy, 32, 32)
             if sel:
                 c.rect(4, iy, 32, 32, th.active, 6)
             elif hov:
                 c.rect(4, iy, 32, 32, th.hover, 6)
             icons.draw_icon(c, lt_icons[i], 20, iy + 16, 16, th.text if sel else th.text_soft)
-            if i == 2 and len(self.git.files) > 0:
+            if (i == 1 or i == 2) and len(self.git.files) > 0:
                 c.circle(31, iy + 7, 2, th.accent)
             if i == 0:
                 self.hits.append(Hit(4, iy, 32, 32, A_LEFT_TAB, LEFT_PROJECT))
+            elif i == 1:
+                self.hits.append(Hit(4, iy, 32, 32, A_LEFT_TAB, LEFT_GIT))
+            elif i == 2:
+                self.hits.append(Hit(4, iy, 32, 32, A_PANEL_TAB, BOT_GIT))
             elif i == 3:
                 self.hits.append(Hit(4, iy, 32, 32, A_LEFT_TAB, LEFT_STRUCTURE))
-            elif i == 1 or i == 2:
-                self.hits.append(Hit(4, iy, 32, 32, A_PANEL_TAB, BOT_GIT))
             else:
                 self.hits.append(Hit(4, iy, 32, 32, A_MENU_VIEW, STRIPE_W + 4))
 
@@ -5385,7 +5649,7 @@ struct App(Movable):
             c.rect(sx0, body_top, side_w, upper_h, th.panel)
             c.line(sx0 + side_w - 1, body_top, sx0 + side_w - 1, upper_bottom, th.border)
             # 38px Header — aligns TO THE PIXEL with Editor Tab Bar!
-            var stitle = "Project" if self.left_tab == LEFT_PROJECT else "Structure"
+            var stitle = "Project" if self.left_tab == LEFT_PROJECT else ("Commit" if self.left_tab == LEFT_GIT else "Structure")
             var stw = c.text_w(stitle, 12.5, 600)
             var v_hov = self._cur_hov(sx0 + 10, body_top + 6, stw + 24, 26)
             if v_hov:
@@ -5404,6 +5668,12 @@ struct App(Movable):
                     c.rect(rbx, body_top + 8, 22, 22, th.hover, 5)
                 icons.draw_icon(c, icons.ICON_REFRESH, rbx + 11, body_top + 19, 13, th.text_soft)
                 self.hits.append(Hit(rbx, body_top + 8, 22, 22, A_REFRESH_TREE, 0))
+            elif self.left_tab == LEFT_GIT:
+                var rbx = sx0 + side_w - 52
+                if self._cur_hov(rbx, body_top + 8, 22, 22):
+                    c.rect(rbx, body_top + 8, 22, 22, th.hover, 5)
+                icons.draw_icon(c, icons.ICON_REFRESH, rbx + 11, body_top + 19, 13, th.text_soft)
+                self.hits.append(Hit(rbx, body_top + 8, 22, 22, A_GIT_REFRESH, 0))
             var mbx = sx0 + side_w - 28
             if self._cur_hov(mbx, body_top + 8, 22, 22):
                 c.rect(mbx, body_top + 8, 22, 22, th.hover, 5)
@@ -5465,6 +5735,8 @@ struct App(Movable):
                         icons.draw_icon(c, icons.ICON_FOLDER, sx0 + 29, ext_y + TREE_ROW_H // 2, 13, th.text_dim)
                         c.text("External Libraries", sx0 + 42, ext_y, max(20, side_w - 50), TREE_ROW_H, 12.0, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
                         self.hits.append(Hit(sx0, ext_y, side_w - 1, TREE_ROW_H, A_EXT_LIBS, 0))
+            elif self.left_tab == LEFT_GIT:
+                self._draw_commit_sidebar(c, sx0, body_top + TABBAR_H, side_w - 1, upper_h - TABBAR_H)
             else:
                 # Structure outline
                 if len(self.outline) == 0:
@@ -5524,11 +5796,12 @@ struct App(Movable):
             var total_tw = 0
             for ti in range(nt):
                 var nw = c.text_w(self.tabs[ti].name, 12.0, 500)
-                var cw_t = clamp_int(nw + 56, 92, 196)
+                var extra_w = 68 if self.tabs[ti].dirty else 56
+                var cw_t = clamp_int(nw + extra_w, 96, 212)
                 twidths.append(cw_t)
                 total_tw += cw_t
             self.tab_scroll = clamp_int(self.tab_scroll, 0, max(0, nt - 1))
-            self.tab_drag_tw = max(92, total_tw // max(1, nt))
+            self.tab_drag_tw = max(96, total_tw // max(1, nt))
             c.clip(ed_x, tabbar_y, tab_area_w, TABBAR_H)
             var tx = ed_x
             var overflow = total_tw > tab_area_w
@@ -5539,6 +5812,7 @@ struct App(Movable):
                 var tab = self.tabs[i].copy()
                 var is_act = i == self.active
                 var t_hov = self._cur_hov(tx, tabbar_y, tw, TABBAR_H - 1)
+                var x_hov = self._cur_hov(tx + tw - 24, tabbar_y + 8, 20, 22)
                 if is_act:
                     c.rect(tx, tabbar_y, tw, TABBAR_H - 1, th.editor_bg, 0)
                     c.rect(tx, tabbar_y + TABBAR_H - 3, tw, 3, th.accent, 0)
@@ -5548,13 +5822,17 @@ struct App(Movable):
                 var name_col = th.text if is_act else th.text_soft
                 if tab.dirty:
                     name_col = th.accent
-                c.text(tab.name, tx + 29, tabbar_y, tw - 52, TABBAR_H, 12.0, 500 if is_act else 400, name_col, LEFT | VCENTER | ELLIPSIS)
+                var name_max_w = max(24, tw - (66 if tab.dirty else 54))
+                c.text(tab.name, tx + 29, tabbar_y, name_max_w, TABBAR_H, 12.0, 500 if is_act else 400, name_col, LEFT | VCENTER | ELLIPSIS)
                 if tab.dirty:
-                    c.circle(tx + tw - 14, tabbar_y + TABBAR_H // 2, 3, th.accent)
-                elif is_act or t_hov:
-                    icons.draw_icon(c, icons.ICON_CLOSE, tx + tw - 14, tabbar_y + TABBAR_H // 2, 10, th.text if t_hov else th.text_dim)
-                self.hits.append(Hit(tx, tabbar_y, max(1, tw - 24), TABBAR_H, A_TAB, i))
-                self.hits.append(Hit(tx + tw - 24, tabbar_y + 6, 22, TABBAR_H - 12, A_TAB_CLOSE, i))
+                    var dot_x = tx + 29 + min(c.text_w(tab.name, 12.0, 500 if is_act else 400) + 7, name_max_w + 5)
+                    c.circle(dot_x, tabbar_y + TABBAR_H // 2, 3, th.accent)
+                if is_act or t_hov or tab.dirty:
+                    if x_hov:
+                        c.rect(tx + tw - 23, tabbar_y + 10, 18, 18, th.hover, 4)
+                    icons.draw_icon(c, icons.ICON_CLOSE, tx + tw - 14, tabbar_y + TABBAR_H // 2, 10, th.text if x_hov else th.text_soft)
+                self.hits.append(Hit(tx, tabbar_y, max(1, tw - 25), TABBAR_H, A_TAB, i))
+                self.hits.append(Hit(tx + tw - 25, tabbar_y + 6, 23, TABBAR_H - 12, A_TAB_CLOSE, i))
                 tx += tw
             c.unclip()
 
@@ -6015,26 +6293,53 @@ struct App(Movable):
                 self.hits.append(Hit(x + 6, ly, w - 12, line_h, A_SEARCH_HIT, i))
                 ly += line_h
 
-    def _draw_git_panel(mut self, c: Canvas, x: Int, y: Int, w: Int, h: Int) -> None:
+    def _draw_checkbox(mut self, c: Canvas, x: Int, y: Int, checked: Bool, action: Int, arg: Int) -> None:
+        var th = self.theme.copy()
+        c.rect(x, y, 14, 14, th.accent if checked else th.editor_bg, 3)
+        c.outline(x, y, 14, 14, th.accent if checked else th.border, 3)
+        if checked:
+            icons.draw_icon(c, icons.ICON_CHECK, x + 7, y + 7, 9, th.accent_fg)
+        self.hits.append(Hit(x - 2, y - 2, 18, 18, action, arg))
+
+    def _draw_commit_sidebar(mut self, c: Canvas, x: Int, y: Int, w: Int, h: Int) -> None:
+        """PyCharm-identical Commit Left Tool Window (toolbar, Changes tree, Amend, Commit & Push)."""
         var th = self.theme.copy()
         if not self.git.is_repo:
-            c.text("Open a Git repository folder to inspect status, diff, and commit.", x + 16, y + 14, w - 32, 22, 12.0, 400, th.text_soft, LEFT | VCENTER)
-            self._btn(c, x + 16, y + 44, 88, 26, A_GIT_REFRESH, 0, "Refresh", icons.ICON_REFRESH, 0, True)
+            c.text("Not a Git repository", x + 14, y + 14, w - 28, 22, 12.0, 500, th.text_soft, LEFT | VCENTER)
+            self._btn(c, x + 14, y + 42, min(140, w - 28), 26, A_GIT_REFRESH, 0, "Refresh", icons.ICON_REFRESH, 0, True)
             return
-        # Left pane: changed files + commit box
-        var lw = min(280, max(200, w // 3))
-        var top_h = 30
-        icons.draw_icon(c, icons.ICON_GIT, x + 16, y + 15, 13, th.accent)
-        c.text(self.git.branch, x + 28, y + 2, lw - 108, 26, 12.0, 600, th.text, LEFT | VCENTER | ELLIPSIS)
-        self._btn(c, x + lw - 78, y + 4, 68, 22, A_GIT_REFRESH, 0, "Refresh", 0, 0, True)
-        c.line(x + lw, y + 4, x + lw, y + h - 4, th.border_soft)
-        var commit_h = 58
-        var list_y = y + top_h + 2
-        var list_h = max(20, h - top_h - commit_h - 4)
+
+        # Mini toolbar row (Refresh, Rollback, Pull, Push)
+        var tb_h = 30
+        self._hdr_tab_icon(c, x + 8, y + 4, 24, 22, icons.ICON_REFRESH, th.text_soft, A_GIT_REFRESH, 0, False)
+        self._hdr_tab_icon(c, x + 36, y + 4, 24, 22, icons.ICON_TRASH, th.text_soft, A_GIT_ROLLBACK, 0, False)
+        self._btn(c, x + 66, y + 4, 46, 22, A_GIT_PULL, 0, "Pull", 0, 0, True)
+        self._btn(c, x + 116, y + 4, 48, 22, A_GIT_PUSH, 0, "Push", 0, 0, True)
+        c.line(x, y + tb_h, x + w, y + tb_h, th.border_soft)
+
+        # Changes group header with select-all checkbox
+        var grp_y = y + tb_h + 4
+        var all_chk = len(self.git.files) > 0
+        for k in range(len(self.git.files)):
+            if not self.git.files[k].checked:
+                all_chk = False
+                break
+        c.rect(x, grp_y, w, 24, with_alpha(th.active, 65), 0)
+        c.rect(x, grp_y, 3, 24, th.accent, 0)
+        icons.draw_icon(c, icons.ICON_CHEV_DOWN, x + 13, grp_y + 12, 8, th.text_soft)
+        self._draw_checkbox(c, x + 22, grp_y + 5, all_chk, A_GIT_CHECK_ALL, 0)
+        c.text("Changes", x + 42, grp_y, 62, 24, 12.0, 600, th.text, LEFT | VCENTER)
+        c.text(String(len(self.git.files)) + " files", x + 104, grp_y, max(20, w - 112), 24, 11.0, 400, th.text_dim, LEFT | VCENTER)
+
+        # Bottom commit box geometry (~166px)
+        var box_h = 166
+        var box_y = y + h - box_h
+        var list_y = grp_y + 26
+        var list_h = max(24, box_y - list_y - 4)
         if len(self.git.files) == 0:
-            c.text("Working tree clean", x + 14, list_y + 8, lw - 24, 20, 12.0, 400, th.success, LEFT | VCENTER)
+            c.text("Working tree clean", x + 18, list_y + 8, w - 32, 20, 12.0, 400, th.success, LEFT | VCENTER)
         else:
-            var row_h = 20
+            var row_h = 24
             var vis = max(1, list_h // row_h)
             self.git_scroll = clamp_int(self.git_scroll, 0, max(0, len(self.git.files) - vis))
             for i in range(self.git_scroll, min(len(self.git.files), self.git_scroll + vis)):
@@ -6042,48 +6347,237 @@ struct App(Movable):
                 var gf = self.git.files[i].copy()
                 var sel = i == self.git_sel
                 if sel:
-                    c.rect(x + 6, ry, lw - 12, row_h, th.active, 4)
-                elif self._cur_hov(x + 6, ry, lw - 12, row_h):
-                    c.rect(x + 6, ry, lw - 12, row_h, th.hover, 4)
-                var cc = th.warning
+                    c.rect(x, ry, w, row_h, th.active, 0)
+                elif self._cur_hov(x, ry, w, row_h):
+                    c.rect(x, ry, w, row_h, th.hover, 0)
+                self._draw_checkbox(c, x + 22, ry + 5, gf.checked, A_GIT_CHECK, i)
+                var fnm = file_name(gf.path)
+                var fdir = dir_name(gf.path)
+                icons.draw_icon(c, _file_icon(fnm), x + 48, ry + 12, 13, th.text_soft)
+                var fc = th.accent
                 if gf.code == "A" or gf.code == "?":
-                    cc = th.success
+                    fc = th.success
                 elif gf.code == "D":
-                    cc = th.error
-                c.text(gf.code, x + 12, ry, 18, row_h, 11.0, 700, cc, LEFT | VCENTER)
-                c.text(gf.path, x + 30, ry, lw - 42, row_h, 11.5, 400, th.text, LEFT | VCENTER | ELLIPSIS)
-                self.hits.append(Hit(x + 6, ry, lw - 12, row_h, A_GIT_FILE, i))
-        # Commit input + buttons
-        var cy = y + h - commit_h
-        c.line(x + 6, cy, x + lw - 6, cy, th.border_soft)
-        self._find_field(c, x + 8, cy + 6, lw - 16, 24, A_GIT_MSG_FIELD, self.git_msg_text.copy(), self.git_msg_focus, "Commit message...")
-        self._btn(c, x + 8, cy + 34, (lw - 22) // 2, 22, A_GIT_STAGE_ALL, 0, "Stage All", 0, 0, len(self.git.files) > 0)
-        self._btn(c, x + 14 + (lw - 22) // 2, cy + 34, (lw - 22) // 2, 22, A_GIT_COMMIT, 0, "Commit", 0, 1, len(self.git.files) > 0)
+                    fc = th.error
+                var fnw = min(c.text_w(fnm, 12.0, 500), max(40, w - 70))
+                c.text(fnm, x + 59, ry, fnw + 4, row_h, 12.0, 500, fc, LEFT | VCENTER | ELLIPSIS)
+                if fdir.byte_length() > 0 and x + 65 + fnw < x + w - 12:
+                    c.text(fdir, x + 65 + fnw, ry, max(10, x + w - (x + 65 + fnw) - 8), row_h, 11.0, 400, th.text_dim, LEFT | VCENTER | ELLIPSIS)
+                self.hits.append(Hit(x + 40, ry, max(20, w - 42), row_h, A_GIT_FILE, i))
 
-        # Right pane: diff viewer
-        var dx = x + lw + 10
-        var dw = max(40, w - lw - 16)
-        if self.git_diff_text.byte_length() == 0:
-            c.text("Select a modified file to preview its diff.", dx + 8, y + 14, dw - 16, 22, 12.0, 400, th.text_dim, LEFT | VCENTER)
+        # Lower Commit section (Amend checkbox + Commit message textarea + Commit / Commit and Push)
+        c.line(x, box_y, x + w, box_y, th.border)
+        self._draw_checkbox(c, x + 12, box_y + 10, self.git_amend, A_GIT_AMEND, 0)
+        c.text("Amend", x + 32, box_y + 7, 80, 20, 12.0, 400, th.text, LEFT | VCENTER)
+        self.hits.append(Hit(x + 30, box_y + 7, 64, 20, A_GIT_AMEND, 0))
+
+        # Multi-line style Commit Message box
+        var my = box_y + 34
+        var mh = 82
+        c.rect(x + 10, my, w - 20, mh, th.editor_bg, 6)
+        c.outline(x + 10, my, w - 20, mh, th.accent if self.git_msg_focus else th.border, 6)
+        if self.git_msg_text.byte_length() == 0:
+            c.text("Commit message...", x + 18, my + 8, w - 36, mh - 16, 12.0, 400, th.text_dim, LEFT | WRAP)
         else:
-            var dlines = split_lines(self.git_diff_text)
-            var lh = 16
-            var drows = max(1, (h - 10) // lh)
-            self.git_diff_scroll = clamp_int(self.git_diff_scroll, 0, max(0, len(dlines) - drows))
-            var dy = y + 6
-            for i in range(self.git_diff_scroll, min(len(dlines), self.git_diff_scroll + drows)):
-                var ln = trim_cr(dlines[i])
-                var col = th.text_soft
-                if starts_with(ln, "+") and not starts_with(ln, "+++"):
-                    c.rect(dx, dy, dw, lh, with_alpha(th.success, 26), 0)
-                    col = th.success
-                elif starts_with(ln, "-") and not starts_with(ln, "---"):
-                    c.rect(dx, dy, dw, lh, with_alpha(th.error, 26), 0)
-                    col = th.error
-                elif starts_with(ln, "@@"):
-                    col = th.accent
-                c.text(ln, dx + 6, dy, dw - 12, lh, 11.5, 400, col, LEFT | VCENTER | ELLIPSIS, FONT_MONO)
-                dy += lh
+            c.text(self.git_msg_text, x + 18, my + 8, w - 36, mh - 16, 12.0, 400, th.text, LEFT | WRAP)
+        if self.git_msg_focus and (self.frame_no // 30) % 2 == 0:
+            var cx = min(x + w - 18, x + 18 + c.text_w(self.git_msg_text, 12.0, 400) + 1)
+            c.rect(cx, my + 10, 2, 16, th.accent, 1)
+        self.hits.append(Hit(x + 10, my, w - 20, mh, A_GIT_MSG_FIELD, 0))
+
+        # Commit & Commit and Push buttons (exact PyCharm Commit bar!)
+        var by = my + mh + 10
+        var has_chg = len(self.git.files) > 0 or self.git_amend
+        var bw1 = max(68, (w - 28) * 38 // 100)
+        var bw2 = max(84, w - 28 - bw1)
+        self._btn(c, x + 10, by, bw1, 28, A_GIT_COMMIT, 0, "Commit", 0, 1, has_chg)
+        self._btn(c, x + 18 + bw1, by, bw2, 28, A_GIT_COMMIT_PUSH, 0, "Commit & Push", 0, 0, has_chg)
+
+    def _draw_git_panel(mut self, c: Canvas, x: Int, y: Int, w: Int, h: Int) -> None:
+        """Exact 3-pane PyCharm Git Log: Branches | Searchable Commit Graph | Commit Changes & Details."""
+        var th = self.theme.copy()
+        if not self.git.is_repo:
+            c.text("Open a Git repository folder to inspect branches, commit graph, and history.", x + 16, y + 14, w - 32, 22, 12.0, 400, th.text_soft, LEFT | VCENTER)
+            self._btn(c, x + 16, y + 44, 88, 26, A_GIT_REFRESH, 0, "Refresh", icons.ICON_REFRESH, 0, True)
+            return
+
+        # --- Pane 1: Branches Tree (Left, 196px)
+        var bw = 196 if w >= 720 else 150
+        c.rect(x, y, bw, h, th.bg)
+        c.line(x + bw, y, x + bw, y + h, th.border)
+        var by = y + 8
+        var head_sel = self.git_branch_filter.byte_length() == 0
+        if head_sel:
+            c.rect(x + 6, by, bw - 12, 22, th.active, 4)
+        elif self._cur_hov(x + 6, by, bw - 12, 22):
+            c.rect(x + 6, by, bw - 12, 22, th.hover, 4)
+        c.text("HEAD (" + self.git.branch + ")", x + 14, by, bw - 24, 22, 11.5, 600 if head_sel else 400, th.text if head_sel else th.text_soft, LEFT | VCENTER | ELLIPSIS)
+        self.hits.append(Hit(x + 6, by, bw - 12, 22, A_GIT_BRANCH_PICK, -1))
+        by += 26
+
+        # Local branches group
+        if self._cur_hov(x + 6, by, bw - 12, 22):
+            c.rect(x + 6, by, bw - 12, 22, th.hover, 4)
+        icons.draw_icon(c, icons.ICON_CHEV_DOWN if self.git_local_open else icons.ICON_CHEV_RIGHT, x + 14, by + 11, 8, th.text_dim)
+        c.text("Local", x + 24, by, bw - 34, 22, 11.5, 600, th.text_soft, LEFT | VCENTER)
+        self.hits.append(Hit(x + 6, by, bw - 12, 22, A_GIT_LOCAL_TOGGLE, 0))
+        by += 23
+        if self.git_local_open:
+            for i in range(len(self.git.local_branches)):
+                if by + 22 > y + h - 28:
+                    break
+                var bn = self.git.local_branches[i]
+                var bsel = self.git_branch_filter == bn
+                if bsel:
+                    c.rect(x + 12, by, bw - 18, 22, th.active, 4)
+                elif self._cur_hov(x + 12, by, bw - 18, 22):
+                    c.rect(x + 12, by, bw - 18, 22, th.hover, 4)
+                icons.draw_icon(c, icons.ICON_GIT, x + 22, by + 11, 11, th.accent if bn == self.git.branch else th.text_dim)
+                c.text(bn, x + 32, by, bw - 40, 22, 11.5, 500 if bsel else 400, th.text if bsel else th.text_soft, LEFT | VCENTER | ELLIPSIS)
+                self.hits.append(Hit(x + 12, by, bw - 18, 22, A_GIT_BRANCH_PICK, i))
+                by += 22
+
+        # Remote branches group
+        if by + 24 < y + h:
+            by += 4
+            if self._cur_hov(x + 6, by, bw - 12, 22):
+                c.rect(x + 6, by, bw - 12, 22, th.hover, 4)
+            icons.draw_icon(c, icons.ICON_CHEV_DOWN if self.git_remote_open else icons.ICON_CHEV_RIGHT, x + 14, by + 11, 8, th.text_dim)
+            c.text("Remote", x + 24, by, bw - 34, 22, 11.5, 600, th.text_soft, LEFT | VCENTER)
+            self.hits.append(Hit(x + 6, by, bw - 12, 22, A_GIT_REMOTE_TOGGLE, 0))
+            by += 23
+            if self.git_remote_open:
+                var base_i = len(self.git.local_branches)
+                for i in range(len(self.git.remote_branches)):
+                    if by + 22 > y + h - 4:
+                        break
+                    var bn = self.git.remote_branches[i]
+                    var bsel = self.git_branch_filter == bn
+                    if bsel:
+                        c.rect(x + 12, by, bw - 18, 22, th.active, 4)
+                    elif self._cur_hov(x + 12, by, bw - 18, 22):
+                        c.rect(x + 12, by, bw - 18, 22, th.hover, 4)
+                    icons.draw_icon(c, icons.ICON_GIT, x + 22, by + 11, 11, th.text_dim)
+                    c.text(bn, x + 32, by, bw - 40, 22, 11.5, 500 if bsel else 400, th.text if bsel else th.text_soft, LEFT | VCENTER | ELLIPSIS)
+                    self.hits.append(Hit(x + 12, by, bw - 18, 22, A_GIT_BRANCH_PICK, base_i + i))
+                    by += 22
+
+        # --- Pane 3 width (Right: Commit Changes + Details, 280px)
+        var rw = 280 if w >= 860 else (210 if w >= 660 else 0)
+        var cx = x + bw + 1
+        var cw = max(140, w - bw - rw - 2)
+
+        # --- Pane 2: Center Searchable Commit Graph Table
+        var bar_h = 32
+        c.rect(cx, y, cw, bar_h, th.panel)
+        c.line(cx, y + bar_h, cx + cw, y + bar_h, th.border_soft)
+        var fw = min(220, max(100, cw - 204))
+        self._find_field(c, cx + 8, y + 4, fw, 24, A_GIT_LOG_FILTER, self.git_log_filter.copy(), self.git_log_filter_focus, "Text or hash...")
+        var bx = cx + 14 + fw
+        self._btn(c, bx, y + 4, 62, 24, A_GIT_REFRESH, 0, "Refresh", 0, 0, True)
+        self._btn(c, bx + 66, y + 4, 48, 24, A_GIT_PULL, 0, "Pull", 0, 0, True)
+        self._btn(c, bx + 118, y + 4, 48, 24, A_GIT_PUSH, 0, "Push", 0, 0, True)
+
+        # Filter commits by search text
+        var fidxs = List[Int]()
+        var fl = str_strip(self.git_log_filter).lower()
+        for k in range(len(self.git.commits)):
+            var cm = self.git.commits[k].copy()
+            if fl.byte_length() > 0:
+                if str_find(cm.subject.lower(), fl) < 0 and str_find(cm.hash.lower(), fl) < 0 and str_find(cm.author.lower(), fl) < 0 and str_find(cm.refs.lower(), fl) < 0:
+                    continue
+            fidxs.append(k)
+
+        var ly0 = y + bar_h + 2
+        var lh_area = max(20, h - bar_h - 4)
+        var row_h = 24
+        var vis = max(1, lh_area // row_h)
+        self.git_log_scroll = clamp_int(self.git_log_scroll, 0, max(0, len(fidxs) - vis))
+        var author_w = 96 if cw >= 460 else 0
+        var date_w = 114 if cw >= 380 else 0
+        var graph_w = 26
+
+        for vi in range(self.git_log_scroll, min(len(fidxs), self.git_log_scroll + vis)):
+            var ci = fidxs[vi]
+            var cm = self.git.commits[ci].copy()
+            var ry = ly0 + (vi - self.git_log_scroll) * row_h
+            var is_sel = ci == self.git_log_sel
+            if is_sel:
+                c.rect(cx + 2, ry, cw - 4, row_h, th.active, 4)
+            elif self._cur_hov(cx + 2, ry, cw - 4, row_h):
+                c.rect(cx + 2, ry, cw - 4, row_h, th.hover, 4)
+            # Commit Graph lane & node dot (PyCharm yellow/accent vertical rail!)
+            var gx = cx + 14
+            var gy_mid = ry + row_h // 2
+            var rail_col = th.warning
+            if vi > self.git_log_scroll:
+                c.line(gx, ry, gx, gy_mid, rail_col, 2)
+            if vi + 1 < len(fidxs):
+                c.line(gx, gy_mid, gx, ry + row_h, rail_col, 2)
+            if cm.is_merge:
+                c.line(gx, gy_mid, gx + 7, ry + row_h, th.accent, 2)
+            c.circle(gx, gy_mid, 3, th.accent if is_sel else rail_col)
+
+            # Subject + Ref Pills (branch / tag badges)
+            var subj_x = cx + graph_w + 4
+            var right_cols = author_w + date_w + 12
+            var subj_avail = max(40, cw - graph_w - right_cols - 8)
+            var ref_w = 0
+            if cm.refs.byte_length() > 0 and subj_avail > 140:
+                var ref_lbl = cm.refs
+                if ref_lbl.byte_length() > 26:
+                    ref_lbl = substr(ref_lbl, 0, 25) + "…"
+                ref_w = min(152, c.text_w(ref_lbl, 10.0, 600) + 12)
+                var pill_x = subj_x + subj_avail - ref_w
+                c.rect(pill_x, ry + 4, ref_w, 16, with_alpha(th.accent, 42), 4)
+                c.outline(pill_x, ry + 4, ref_w, 16, with_alpha(th.accent, 140), 4)
+                c.text(ref_lbl, pill_x + 4, ry + 4, ref_w - 8, 16, 10.0, 600, th.text, CENTER | VCENTER | ELLIPSIS)
+                ref_w += 8
+            c.text(cm.subject, subj_x, ry, max(24, subj_avail - ref_w), row_h, 12.0, 500 if is_sel else 400, th.text, LEFT | VCENTER | ELLIPSIS)
+            if author_w > 0:
+                c.text(cm.author, cx + cw - date_w - author_w - 8, ry, author_w, row_h, 11.0, 400, th.text_soft, LEFT | VCENTER | ELLIPSIS)
+            if date_w > 0:
+                c.text(cm.date, cx + cw - date_w - 6, ry, date_w, row_h, 11.0, 400, th.text_dim, RIGHT | VCENTER)
+            self.hits.append(Hit(cx + 2, ry, cw - 4, row_h, A_GIT_LOG_SELECT, ci))
+
+        # --- Pane 3: Right Changed Files + Commit Details
+        if rw > 0:
+            var rx = cx + cw + 1
+            c.rect(rx, y, rw, h, th.panel)
+            c.line(rx, y, rx, y + h, th.border)
+            var top_h = (h * 58) // 100
+            c.line(rx, y + top_h, rx + rw, y + top_h, th.border)
+            if self.git_log_sel < 0 or self.git_log_sel >= len(self.git.commits):
+                c.text("Select a commit to view changes", rx + 12, y, rw - 24, top_h, 12.0, 400, th.text_dim, CENTER | VCENTER | ELLIPSIS)
+                c.text("Commit details", rx + 12, y + top_h, rw - 24, h - top_h, 12.0, 400, th.text_dim, CENTER | VCENTER)
+            else:
+                var sc = self.git.commits[self.git_log_sel].copy()
+                # Top right: changed files in selected commit
+                var ncf = len(self.git_commit_changed)
+                c.text("Changed files (" + String(ncf) + ")", rx + 12, y + 6, rw - 24, 20, 11.5, 600, th.text_soft, LEFT | VCENTER)
+                var cf_y = y + 28
+                var cf_h = max(16, top_h - 32)
+                var cf_vis = max(1, cf_h // 22)
+                self.git_commit_files_scroll = clamp_int(self.git_commit_files_scroll, 0, max(0, ncf - cf_vis))
+                for fi in range(self.git_commit_files_scroll, min(ncf, self.git_commit_files_scroll + cf_vis)):
+                    var cf = self.git_commit_changed[fi].copy()
+                    var fry = cf_y + (fi - self.git_commit_files_scroll) * 22
+                    if self._cur_hov(rx + 4, fry, rw - 8, 22):
+                        c.rect(rx + 4, fry, rw - 8, 22, th.hover, 4)
+                    var ccol = th.accent
+                    if cf.code == "A":
+                        ccol = th.success
+                    elif cf.code == "D":
+                        ccol = th.error
+                    c.text(cf.code, rx + 12, fry, 14, 22, 11.0, 700, ccol, LEFT | VCENTER)
+                    var fnm = file_name(cf.path)
+                    c.text(fnm, rx + 28, fry, rw - 38, 22, 11.5, 400, th.text, LEFT | VCENTER | ELLIPSIS)
+                    self.hits.append(Hit(rx + 4, fry, rw - 8, 22, A_GIT_COMMIT_FILE, fi))
+                # Bottom right: Commit metadata & subject
+                var dy = y + top_h + 8
+                c.text(sc.subject, rx + 12, dy, rw - 24, 34, 12.0, 600, th.text, LEFT | WRAP)
+                c.text(sc.short_hash + "  •  " + sc.author, rx + 12, dy + 38, rw - 24, 18, 11.0, 400, th.accent, LEFT | VCENTER | ELLIPSIS, FONT_MONO)
+                c.text(sc.date, rx + 12, dy + 56, rw - 24, 18, 11.0, 400, th.text_dim, LEFT | VCENTER)
 
     def _draw_emit_panel(mut self, c: Canvas, x: Int, y: Int, w: Int, h: Int) -> None:
         var th = self.theme.copy()

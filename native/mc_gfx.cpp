@@ -919,11 +919,21 @@ static void pump_messages() {
         } else if (msg.message == WM_KEYUP || msg.message == WM_SYSKEYUP) {
             mc_track_mods((int)msg.wParam, false);
         }
+        if ((msg.message == WM_RBUTTONUP || msg.message == WM_CONTEXTMENU) &&
+            ((g.sci && msg.hwnd == g.sci) || (g.sci2 && msg.hwnd == g.sci2))) {
+            if (msg.message == WM_RBUTTONUP) {
+                POINT pt = { GET_X_LPARAM(msg.lParam), GET_Y_LPARAM(msg.lParam) };
+                ClientToScreen(msg.hwnd, &pt);
+                ScreenToClient(g.hwnd, &pt);
+                mc_push_event(EV_MOUSE_DOWN, mc_logical(pt.x), mc_logical(pt.y), 1, 1, mc_mods_mouse(msg.wParam), 1, 0);
+            }
+            continue;
+        }
         if ((msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) &&
             msg.hwnd != g.hwnd && msg.hwnd != g.welcome) {
             int vk = (int)msg.wParam;
             int mods = mc_mods_key();
-            if (g.popupVisible && g.popupMode == 2 &&
+            if (g.popupVisible && (g.popupMode == 1 || g.popupMode == 2) &&
                 (vk == VK_UP || vk == VK_DOWN || vk == VK_RETURN || vk == VK_TAB || vk == VK_ESCAPE)) {
                 mc_push_event(EV_KEY_DOWN, 0, 0, vk, mods, 1, 0, 0);
                 continue;
