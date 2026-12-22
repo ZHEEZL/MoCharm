@@ -6,7 +6,7 @@
 [![CI](https://github.com/ZHEEZL/moJoJo/actions/workflows/ci.yml/badge.svg)](https://github.com/ZHEEZL/moJoJo/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/ZHEEZL/moJoJo?color=3574F0&label=Release)](https://github.com/ZHEEZL/moJoJo/releases)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6?logo=windows)](https://github.com/ZHEEZL/moJoJo/releases)
-[![Mojo](https://img.shields.io/badge/Mojo-1.4-FF6B35)](https://www.modular.com/mojo)
+[![License](https://img.shields.io/badge/License-MIT-2F9E5B)](LICENSE)
 [![Renderer](https://img.shields.io/badge/UI-Direct2D%20%2B%20Scintilla%205.7-2F9E5B)](#architecture)
 
 <br/>
@@ -19,21 +19,24 @@
 
 ## Highlights
 
-- **Authentic PyCharm New UI — 1-to-1 Layout & Chrome**
-  - Frameless Windows 11 custom window with native snap/resize, integrated `38px` Main Header (Project Switcher, Git Branch widget, Run/Build/Stop cluster, Search Everywhere, Settings), full `26px` Main Menu Bar (`File`, `Edit`, `View`, `Navigate`, `Code`, `Refactor`, `Run`, `Tools`, `Git`, `Help`), `40px` left/right tool window stripes, auto-sized flat editor tabs with Inspection Widget, and `28px` Status Bar with live breadcrumbs and Quick Theme Chooser.
+- **PyCharm New UI Layout & Typography**
+  - Frameless Windows 11 custom window with native snap/resize, integrated `38px` Main Header (Hamburger-expandable inline Menu Bar, Project Switcher, Git Branch widget, Run/Build/Stop cluster, Search Everywhere, Settings), `40px` left/right tool window stripes, flat editor tabs with dirty indicator + close button and Inspection Widget, and `28px` Status Bar with live breadcrumbs and Quick Theme Chooser.
+  - Bundled **JetBrains Mono** (`Regular`, `Medium`, `Bold`, `Italic` under SIL OFL 1.1) loaded privately at runtime — no system font installation required.
 - **Smart Mojo Editor & Context-Aware Code Intelligence**
-  - **Live Autocomplete with Quick-Doc Previews**: context-aware suggestions for `from` / `import`, `from <pkg> import`, imported modules (`import std.os` → `std.os.` / `os.`), `self.` struct members, and locally type-inferred builtin methods (`String`, `List`, `Dict`, `Set`, `Optional`, `Path`, `Python`, `UnsafePointer`, `DType`, etc.). Every package and function includes a live explanation of **how it works and what it's for** right inside the popup and on mouse hover.
-  - **PyCharm Smart Editing**: smart `Enter` auto-indent after `:`/`(`/ `[`/`{`, automatic dedent on `else:`/`elif:`/`except:`/`finally:` and after `return`/`break`/`continue`, smart bracket/quote pairing & Smart Overtype, Code Vision usage counts (`no usages` / `N usages`), clickable green Run gutter arrow on `main()`, word-under-caret occurrence highlighting, and `Alt+Up`/`Alt+Down` line movement.
-- **PyCharm Settings Dialog & Real Plugin System**
-  - Searchable PyCharm Settings tree (`Ctrl+Alt+S` / `Ctrl+,`) with **Appearance**, **Keymap**, **Editor › General / Font** (with live syntax-colored Mojo preview), **Plugins (Marketplace & Installed)**, **Mojo Interpreter**, **Terminal**, and **Git**.
-  - Built-in **Plugin Marketplace** + real disk-backed plugins (`%APPDATA%\moJoJo\plugins\` and `<project>\.mojojo\plugins\`) supporting snippet, command, and theme plugins surfaced automatically in the `Tools` menu and `Search Everywhere`.
-- **1-Click Automatic Mojo SDK Installer**
-  - Missing Mojo on a fresh PC? Click **Install Mojo SDK** in Settings, Tools, Welcome Screen, or when prompted on Run/Build — `moJoJo` runs `install_mojo.ps1` with live output streaming in the Run panel to set up Pixi + official Modular Mojo and wire `mojo.cmd` automatically.
-- **Full Developer Workflow Built In**
+  - **Live Autocomplete with Quick-Doc Previews**: context-aware suggestions for `from` / `import`, `from <pkg> import`, imported modules (`import std.os` → `std.os.` / `os.`), `self.` struct members, and locally type-inferred builtin methods (`String`, `List`, `Dict`, `Set`, `Optional`, `Path`, `Python`, `UnsafePointer`, `DType`, etc.).
+  - **PyCharm Smart Editing**: smart `Enter` auto-indent after `:`/`(`/ `[`/`{`, automatic dedent on `else:`/`elif:`/`except:`/`finally:` and after `return`/`break`/`continue`, smart bracket/quote pairing & Smart Overtype, `Ctrl+Z`/`Ctrl+Y`/`Ctrl+Shift+Z` with instant re-highlighting, dark themed right-click editor context menu, Code Vision usage counts, clickable Run gutter arrow on `main()`, occurrence highlighting, and `Alt+Up`/`Alt+Down` line movement.
+  - **Safe File & Refactoring Operations**: atomic file writes (`temp` + `FlushFileBuffers` + `MoveFileExW`), external disk modification conflict prompt on `Ctrl+S`, UTF-16 & NUL-byte binary file protection, lossless 2-space/4-space whitespace formatter (`Ctrl+Alt+L`), and code-only `F2` Rename with preview confirmation (skipping strings and `#` comments).
+- **PyCharm Commit Sidebar & 3-Pane Git Log**
+  - Left **Commit** sidebar with per-file checkboxes (preserved across refreshes), inline commit message box, Amend toggle, Diff preview, and Rollback.
+  - Bottom 3-pane **Git Log** (Branches tree, Commit graph + refs/author/date table, and Changed Files pane).
+  - Hardened Git backend: invokes `git.exe` directly via `CreateProcessW` (never `cmd.exe`, immune to CWD `git.bat`/`git.exe` hijacking), uses `-c core.quotepath=false status --porcelain -z` for spaces & non-ASCII/Cyrillic paths, commits only checked files via `git commit --only -F <temp> -- <paths...>`, and runs `push`/`pull` asynchronously without freezing the UI.
+- **PyCharm Settings Dialog & Plugin System**
+  - Searchable Settings (`Ctrl+Alt+S` / `Ctrl+,`) with **Appearance**, **Keymap**, **Editor › General / Font**, **Plugins (Marketplace & Installed)**, **Mojo Interpreter**, **Terminal**, and **Git**.
+  - Built-in **Plugin Marketplace** + disk-backed plugins (`%APPDATA%\moJoJo\plugins\` and `<project>\.mojojo\plugins\`). Project-local plugins cannot override built-in/user plugin IDs and require explicit confirmation before executing shell commands.
+- **Integrated Toolchain & Developer Workflow**
   - Asynchronous `mojo run` / `mojo build` (Debug `-O0 -g1` & Release `-O3`) with live JSON compiler diagnostics & quick fixes.
   - Built-in **LLVM IR / Assembly (ASM)** compiler inspector.
   - Integrated **Windows ConPTY Terminal** (PowerShell & `cmd.exe`).
-  - Integrated **Git** status, diff preview, Stage All, Commit, and Clone Repository.
   - **9 Built-in Themes**: `Dark`, `Light`, `Darcula`, `Midnight`, `Nord`, `Material Oceanic`, `Material Darker`, `Palenight`, and `SynthWave '84`, plus custom hex accent colors.
 
 ---
@@ -65,24 +68,38 @@
 
 ---
 
+## Mojo Toolchain Note (Important)
+
+> **Official Modular Mojo vs. Native Windows Port**
+>
+> Modular's official Mojo releases (currently `1.2.x` via Pixi) officially target **Linux** and **macOS** (and Windows via **WSL2**); Modular has not yet published a release date for an official native Windows x64 compiler.
+>
+> - **Compiling `moJoJo.exe` itself** requires a **native Windows x64 Mojo compiler** (built from an experimental/custom Windows port of Mojo) passed via `-MojoCmd`, `MOJO_CMD`, or `PATH`.
+> - **Running your own `.mojo` scripts via WSL2**: if you don't have a native Windows Mojo compiler, `Tools → Install Mojo SDK Automatically...` (`scripts/install_mojo.ps1`) installs official Modular Mojo inside **WSL2 + Pixi** and creates a `mojo.cmd` shim so you can run Linux Mojo scripts from inside `moJoJo`. Note that the WSL2 shim invokes the **Linux** Mojo compiler and therefore produces Linux ELF binaries — it cannot compile Windows `.exe` executables or rebuild `moJoJo.exe`.
+
+---
+
 ## Quick Start
 
-### 1. Download Portable Release (Recommended)
-1. Download `moJoJo-1.0.0-win-x64.zip` from [**GitHub Releases**](https://github.com/ZHEEZL/moJoJo/releases).
-2. Extract to any folder and launch `moJoJo.exe` (zero startup console window, fully portable).
-3. If Mojo is not installed yet, click **Install Mojo SDK** in `Tools → Install Mojo SDK Automatically...` or `Settings → Project → Mojo Interpreter`.
+### 1. Releases
+Check [**GitHub Releases**](https://github.com/ZHEEZL/moJoJo/releases):
+- Full portable IDE archive: `moJoJo-<version>-win-x64.zip` (contains `moJoJo.exe`, `mojojo_host.dll`, `Scintilla.dll`, runtime DLLs, and bundled JetBrains Mono fonts).
+- Note: automated GitHub Actions builds on `windows-latest` attach only `mojojo-host-<version>-win-x64.zip` (the native C++ host DLL + Scintilla) unless the `MOJO_SDK_URL` repository secret points to a native Windows x64 Mojo SDK archive, or a maintainer uploads the full `moJoJo-<version>-win-x64.zip` package directly to the release.
 
 ### 2. Build from Source (Windows x64)
 Requirements:
 - Visual Studio 2022 / Build Tools with **Desktop development with C++ (x64)**
-- **Mojo 1.4+** Windows toolchain (`mojo.cmd` in `PATH` or via `-MojoCmd` / `MOJO_CMD`)
+- A **native Windows x64 Mojo compiler** (`mojo.cmd` in `PATH`, `MOJO_CMD`, `MOJO_HOME`, or passed via `-MojoCmd`)
 
 ```powershell
+# Build native host only (mojojo_host.dll — works without Mojo SDK)
+.\build.ps1 -HostOnly
+
 # Build native host (mojojo_host.dll) + moJoJo.exe into build\bin\
-.\build.ps1
+.\build.ps1 -MojoCmd C:\path\to\mojo.cmd
 
 # Optimized Release build (-O3)
-.\build.ps1 -Release
+.\build.ps1 -Release -MojoCmd C:\path\to\mojo.cmd
 
 # Verify all 148 Scintilla constants against Scintilla.h
 powershell -ExecutionPolicy Bypass -File scripts\verify_scintilla_consts.ps1
@@ -97,9 +114,9 @@ powershell -ExecutionPolicy Bypass -File scripts\verify_scintilla_consts.ps1
 
 `moJoJo` loads plugins from:
 - `%APPDATA%\moJoJo\plugins\<plugin-id>\plugin.cfg` (user-wide)
-- `<project>\.mojojo\plugins\<plugin-id>\plugin.cfg` (project-local)
+- `<project>\.mojojo\plugins\<plugin-id>\plugin.cfg` (project-local — cannot override built-in/user plugin IDs; command plugins are disabled by default and prompt before execution)
 
-Install curated starter plugins in one click from **Settings (`Ctrl+Alt+S`) → Plugins → Marketplace**, or create your own plugin in 10 seconds:
+Install curated starter plugins in one click from **Settings (`Ctrl+Alt+S`) → Plugins → Marketplace**, or create your own plugin:
 
 ```ini
 id=my-mojo-helper
@@ -135,12 +152,13 @@ Supported `kind` values:
 | Code Completion | `Ctrl+Space` |
 | Quick Documentation | `Ctrl+K` (or mouse hover) |
 | Go to Declaration / Find Usages | `F12` / `Shift+F12` |
-| Rename Symbol | `F2` |
+| Rename Symbol (code-only, with preview) | `F2` |
 | Reformat Code | `Ctrl+Alt+L` |
 | Context Actions / Quick Fix | `Alt+Enter` |
 | Toggle Line Comment | `Ctrl+/` |
 | Move Line Up / Down | `Alt+Up` / `Alt+Down` |
 | Duplicate / Delete Line | `Ctrl+D` / `Ctrl+Shift+K` |
+| Undo / Redo | `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`) |
 | Find / Replace / Find in Files | `Ctrl+F` / `Ctrl+H` / `Ctrl+Shift+F` |
 | Go to Line / Toggle Bottom Panel | `Ctrl+G` / `Ctrl+J` |
 
@@ -148,20 +166,21 @@ Supported `kind` values:
 
 ## Architecture
 
-`moJoJo` keeps the native C++ layer minimal (~1,700 lines total) and implements the IDE itself in **Mojo**:
+`moJoJo` keeps the native C++ layer minimal and implements the IDE itself in **Mojo**:
 
 ```text
 native/
+  mc_internal.h      Shared host state (heap-allocated display lists)
   mc_gfx.cpp         Win32 frameless window, Direct2D/DirectWrite display list replay, owned popups
-  mc_sys.cpp         Scintilla 5.7 host bridge, Win32 ConPTY terminal, async jobs, filesystem & dialogs
+  mc_sys.cpp         Scintilla 5.7 bridge, ConPTY terminal, direct process spawning, atomic I/O, dialogs
 src/
   ui/                PyCharm New UI renderer, Menu Bar, Settings, Welcome Screen, 9 themes, vector icons
   editor/            Mojo lexer, fold calculator, Scintilla 5.7 typed bindings
-  language/          Mojo 1.4 stdlib DB (34 modules), smart completion, hover resolver, formatter, palette
-  plugins/           Real plugin manifest loader, Marketplace catalog, install/enable/uninstall manager
+  language/          Mojo stdlib DB (34 modules), smart completion, hover resolver, formatter, palette
+  plugins/           Plugin manifest loader, Marketplace catalog, sandboxed project-plugin checks
   compiler/          SDK auto-detection, async runner, JSON diagnostic parser, LLVM/ASM emit
-  git/               Git branch, status, diff, stage, and commit integration
-  workspace/         Project tree, project-wide search, usages & cross-file rename
+  git/               Direct git.exe backend (--porcelain -z, partial --only commits, diff, log, async push/pull)
+  workspace/         Project tree, project-wide search, usages & code-only cross-file rename
 ```
 
 ---
@@ -170,19 +189,22 @@ src/
 
 Two GitHub Actions workflows live in `.github/workflows/`:
 
-- **[`ci.yml`](.github/workflows/ci.yml)** — runs on every push/PR to `main` on `windows-latest`: verifies all 148 Scintilla constants against upstream `Scintilla.h`, validates all PowerShell scripts, builds `mojojo_host.dll`, and builds the full `moJoJo.exe` when `MOJO_SDK_URL` is configured.
-- **[`release.yml`](.github/workflows/release.yml)** — triggers automatically when pushing a version tag (`git tag v1.0.0 && git push origin v1.0.0`) or via `workflow_dispatch`: builds, packages `moJoJo-<version>-win-x64.zip` + `SHA256SUMS.txt`, and publishes a GitHub Release with generated notes.
+- **[`ci.yml`](.github/workflows/ci.yml)** — runs on every push/PR to `main` on `windows-latest`: verifies all 148 Scintilla constants against upstream `Scintilla.h`, validates all PowerShell scripts, builds `mojojo_host.dll`, and additionally compiles `moJoJo.exe` if the `MOJO_SDK_URL` secret is configured.
+- **[`release.yml`](.github/workflows/release.yml)** — triggers on version tags (`v*`) or `workflow_dispatch`: builds `mojojo-host-<ver>-win-x64.zip` (or the full `moJoJo-<ver>-win-x64.zip` when `MOJO_SDK_URL` is configured) with `SHA256SUMS.txt` and publishes a GitHub Release.
 
 ---
 
 ## Known Limitations
 
-- **Debugger breakpoints / step-through** are not yet wired (coming in v1.1).
-- **LSP client** is currently implemented as a fast built-in Mojo 1.4 indexer + stdlib database rather than spawning an external `mojo-lsp-server`.
-- Native Windows builds require a Windows x64 Mojo SDK; on machines without native Mojo, the built-in `Install Mojo SDK` helper automatically configures official Modular Mojo via **WSL2 + Pixi** with a transparent `mojo.cmd` bridge.
+- **Debugger breakpoints / step-through** are not yet wired (planned for a future release).
+- **LSP client** is currently implemented as a fast built-in Mojo indexer + stdlib database rather than spawning an external `mojo-lsp-server`.
+- **Native Windows Mojo compiler** is not yet officially released by Modular; compiling `moJoJo.exe` from source currently requires a native Windows Mojo build.
 
 ---
 
-## License
+## License & Attribution
 
-`moJoJo` bundles Scintilla 5.7 under the Scintilla BSD-style license (`third_party/scintilla/License.txt`).
+- `moJoJo` source code is licensed under the **MIT License** ([`LICENSE`](LICENSE)).
+- Bundles **Scintilla 5.7** under the Scintilla license ([`third_party/scintilla/License.txt`](third_party/scintilla/License.txt)).
+- Bundles **JetBrains Mono** under the **SIL Open Font License 1.1** ([`assets/fonts/OFL.txt`](assets/fonts/OFL.txt)).
+- *Disclaimer: `moJoJo` is an independent open-source project and is not affiliated with, endorsed by, or sponsored by JetBrains s.r.o. or Modular Inc. PyCharm and JetBrains are trademarks of JetBrains s.r.o.; Mojo is a trademark of Modular Inc.*

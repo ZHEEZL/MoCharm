@@ -102,15 +102,21 @@ constexpr int MC_EVENT_MAX = 2048;
 constexpr int MC_HDR_RECT_MAX = 64;
 
 struct McCmdList {
-    McCmd cmds[MC_CMD_MAX];
+    std::vector<McCmd> cmds;
     int count = 0;
-    float pts[MC_PT_MAX];
+    std::vector<float> pts;
     int ptCount = 0;
-    char txt[MC_TXT_MAX];
+    std::vector<char> txt;
     int txtCount = 0;
     int clipPops = 0;
     bool ready = false;
     unsigned int bg = 0xFF26282E;
+
+    void ensure_alloc() {
+        if (cmds.empty()) cmds.resize(MC_CMD_MAX);
+        if (pts.empty()) pts.resize(MC_PT_MAX);
+        if (txt.empty()) txt.resize(MC_TXT_MAX);
+    }
 };
 
 struct McState {

@@ -9,16 +9,6 @@ if ($Clean) { Remove-Item -Force -ErrorAction SilentlyContinue "$obj\*.obj", "$b
 
 function Find-VcVars64 {
     if ($env:VCVARS64 -and (Test-Path $env:VCVARS64)) { return $env:VCVARS64 }
-    $candidates = @(
-        'D:\VSBuildTools\VC\Auxiliary\Build\vcvars64.bat',
-        'C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat',
-        'C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvars64.bat',
-        'C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat',
-        'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat'
-    )
-    foreach ($c in $candidates) {
-        if (Test-Path $c) { return $c }
-    }
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
     if (Test-Path $vswhere) {
         $inst = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
@@ -26,6 +16,15 @@ function Find-VcVars64 {
             $vc = Join-Path ($inst.Trim()) 'VC\Auxiliary\Build\vcvars64.bat'
             if (Test-Path $vc) { return $vc }
         }
+    }
+    $candidates = @(
+        'C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat',
+        'C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvars64.bat',
+        'C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat',
+        'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat'
+    )
+    foreach ($c in $candidates) {
+        if (Test-Path $c) { return $c }
     }
     throw "Could not locate vcvars64.bat. Install Visual Studio Build Tools (C++ x64) or set VCVARS64."
 }

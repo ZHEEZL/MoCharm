@@ -13,9 +13,9 @@ $ErrorActionPreference = 'Stop'
 if ($Release) { $Optimize = '-O3' }
 if (-not $MojoCmd) {
     if ($env:MOJO_CMD -and (Test-Path $env:MOJO_CMD)) { $MojoCmd = $env:MOJO_CMD }
+    elseif ($env:MOJO_HOME -and (Test-Path (Join-Path $env:MOJO_HOME 'mojo.cmd'))) { $MojoCmd = Join-Path $env:MOJO_HOME 'mojo.cmd' }
     elseif (Get-Command mojo.cmd -ErrorAction SilentlyContinue) { $MojoCmd = (Get-Command mojo.cmd).Source }
     elseif (Get-Command mojo.exe -ErrorAction SilentlyContinue) { $MojoCmd = (Get-Command mojo.exe).Source }
-    else { $MojoCmd = 'D:\projects\mojo\windows\out\opt\mojo.cmd' }
 }
 $root = $PSScriptRoot
 $bin = Join-Path $root 'build\bin'
@@ -32,7 +32,9 @@ if ($LASTEXITCODE -ne 0) { throw 'host build failed' }
 if ($HostOnly) { Write-Host 'host only: done'; exit 0 }
 
 # 2) Mojo application
-if (-not (Test-Path $MojoCmd)) { throw "mojo.cmd not found: $MojoCmd (pass -MojoCmd <path>)" }
+if (-not $MojoCmd -or -not (Test-Path $MojoCmd)) {
+    throw "Mojo compiler not found. Pass -MojoCmd <path\to\mojo.cmd>, set MOJO_CMD/MOJO_HOME, or add mojo.cmd to PATH."
+}
 $exe = Join-Path $bin 'moJoJo.exe'
 $lib = Join-Path $bin 'mojojo_host.lib'
 Push-Location $root

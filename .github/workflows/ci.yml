@@ -40,9 +40,13 @@ jobs:
 
       - name: Build native C++ Direct2D/ConPTY host (mojojo_host.dll)
         shell: pwsh
-        run: powershell -ExecutionPolicy Bypass -File scripts/build_host.ps1 -Clean
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts/build_host.ps1 -Clean
+          $sz = (Get-Item build/bin/mojojo_host.dll).Length
+          Write-Host "mojojo_host.dll size: $sz bytes"
+          if ($sz -gt 1048576) { throw "mojojo_host.dll unexpectedly large ($sz bytes)" }
 
-      - name: Build full moJoJo.exe (when MOJO_SDK_URL is configured)
+      - name: Build full moJoJo.exe and run regression tests (when MOJO_SDK_URL is configured)
         env:
           MOJO_SDK_URL: ${{ secrets.MOJO_SDK_URL || vars.MOJO_SDK_URL }}
         shell: pwsh
@@ -60,6 +64,11 @@ jobs:
           if (-not $mojoCmd) { throw "mojo.cmd / mojo.exe not found in MOJO_SDK_URL archive" }
           $env:MOJO_CMD = $mojoCmd.FullName
           .\build.ps1 -Release
+          & $env:MOJO_CMD build -I . tests/test_audit_fixes.mojo -o build/bin/test_audit_fixes.exe -Xlinker build/bin/mojojo_host.lib -O0
+          if ($LASTEXITCODE -ne 0) { throw "Regression test build failed" }
+          & build/bin/test_audit_fixes.exe
+          if ($LASTEXITCODE -ne 0) { throw "Regression tests failed" }
+          Remove-Item -Force -ErrorAction SilentlyContinue build/bin/test_audit_fixes.exe
           .\scripts\package_release.ps1 -Version "ci-$($env:GITHUB_RUN_NUMBER)"
 
       - name: Upload build artifacts

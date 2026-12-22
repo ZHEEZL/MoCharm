@@ -163,8 +163,125 @@ def find_usages(root: String, word: String) -> List[Match]:
     return out^
 
 
+def _rename_text_code_only(
+    text: String, old_word: String, new_word: String, apply: Bool
+) -> Tuple[Int, String]:
+    """Scan/replace whole-word `old_word` in code only (skipping # comments and strings)."""
+    var n = text.byte_length()
+    var m = old_word.byte_length()
+    if n == 0 or m == 0:
+        return (0, text if apply else String())
+    var ptr = text.unsafe_ptr()
+    var wptr = old_word.unsafe_ptr()
+    var out = String()
+    var last = 0
+    var count = 0
+    var i = 0
+    # state: 0=code, 1=single ', 2=double ", 3=triple ''', 4=triple """, 5=comment #
+    var st = 0
+    while i < n:
+        var c = Int(ptr[i])
+        if st == 5:
+            if c == 10:
+                st = 0
+            i += 1
+            continue
+        elif st == 1 or st == 2:
+            var q = 39 if st == 1 else 34
+            if c == 92 and i + 1 < n:  # backslash escape
+                i += 2
+                continue
+            if c == q or c == 10:
+                st = 0
+            i += 1
+            continue
+        elif st == 3 or st == 4:
+            var q = 39 if st == 3 else 34
+            if c == 92 and i + 1 < n:
+                i += 2
+                continue
+            if c == q and i + 2 < n and Int(ptr[i + 1]) == q and Int(ptr[i + 2]) == q:
+                st = 0
+                i += 3
+                continue
+            i += 1
+            continue
+
+        # In code state (st == 0)
+        if c == 35:  # '#'
+            st = 5
+            i += 1
+            continue
+        if c == 39:  # '\''
+            if i + 2 < n and Int(ptr[i + 1]) == 39 and Int(ptr[i + 2]) == 39:
+                st = 3
+                i += 3
+            else:
+                st = 1
+                i += 1
+            continue
+        if c == 34:  # '"'
+            if i + 2 < n and Int(ptr[i + 1]) == 34 and Int(ptr[i + 2]) == 34:
+                st = 4
+                i += 3
+            else:
+                st = 2
+                i += 1
+            continue
+
+        if c == Int(wptr[0]) and i + m <= n:
+            var left_ok = (i == 0) or (not _ident_byte(Int(ptr[i - 1])))
+            var right_ok = (i + m == n) or (not _ident_byte(Int(ptr[i + m])))
+            if left_ok and right_ok:
+                var eq = True
+                for k in range(1, m):
+                    if ptr[i + k] != wptr[k]:
+                        eq = False
+                        break
+                if eq:
+                    count += 1
+                    if apply:
+                        out += substr(text, last, i)
+                        out += new_word
+                        last = i + m
+                    i += m
+                    continue
+        i += 1
+    if apply:
+        if count > 0:
+            out += substr(text, last, n)
+            return (count, out^)
+        return (0, text)
+    return (count, String())
+
+
+def count_rename_in_project(root: String, old_word: String) -> Tuple[Int, Int]:
+    """Return (occurrences, files_affected) for a code-only whole-word rename preview."""
+    if old_word.byte_length() == 0 or root.byte_length() == 0:
+        return (0, 0)
+    var files = List[String]()
+    _collect(files, root, 0, True)
+    var total = 0
+    var file_cnt = 0
+    for fi in range(len(files)):
+        var path = files[fi]
+        var size = host.fs_size(path)
+        if size <= 0 or size > MAX_FILE_BYTES:
+            continue
+        if host.fs_is_binary(path) != 0:
+            continue
+        var text = host.fs_read(path)
+        if text.byte_length() == 0:
+            continue
+        var r = _rename_text_code_only(text, old_word, old_word, False)
+        if r[0] > 0:
+            total += r[0]
+            file_cnt += 1
+    return (total, file_cnt)
+
+
 def rename_in_project(root: String, old_word: String, new_word: String) -> Int:
-    """Whole-word rename scoped safely to .mojo source files."""
+    """Whole-word rename scoped safely to .mojo source files, skipping strings and comments."""
     if old_word.byte_length() == 0 or new_word.byte_length() == 0:
         return 0
     if root.byte_length() == 0:
@@ -177,38 +294,13 @@ def rename_in_project(root: String, old_word: String, new_word: String) -> Int:
         var size = host.fs_size(path)
         if size <= 0 or size > MAX_FILE_BYTES:
             continue
+        if host.fs_is_binary(path) != 0:
+            continue
         var text = host.fs_read(path)
         if text.byte_length() == 0:
             continue
-        var lines = split_lines(text)
-        var out = String()
-        var changed = False
-        for li in range(len(lines)):
-            var line = lines[li]
-            var cr = line.byte_length() > 0 and Int(line.unsafe_ptr()[line.byte_length() - 1]) == 13
-            if cr:
-                line = substr(line, 0, line.byte_length() - 1)
-            var pos = 0
-            var res = String()
-            while pos < line.byte_length():
-                var at = str_find_from(line, old_word, pos)
-                if at < 0:
-                    break
-                if _word_at_line(line, at, old_word):
-                    res += substr(line, pos, at)
-                    res += new_word
-                    pos = at + old_word.byte_length()
-                    total += 1
-                    changed = True
-                else:
-                    res += substr(line, pos, at + 1)
-                    pos = at + 1
-            res += substr(line, pos, line.byte_length())
-            out += res
-            if cr:
-                out += "\r"
-            if li < len(lines) - 1:
-                out += "\n"
-        if changed:
-            _ = host.fs_write(path, out)
+        var r = _rename_text_code_only(text, old_word, new_word, True)
+        if r[0] > 0:
+            total += r[0]
+            _ = host.fs_write(path, r[1])
     return total

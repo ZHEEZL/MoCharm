@@ -1,16 +1,15 @@
-"""Basic Mojo source formatter.
+"""Conservative Mojo source formatter.
 
-The Windows Mojo port ships no `mojo format` binary (mojo format fails with
-"unable to resolve Mojo formatter in PATH"), so this is a conservative
+The Windows Mojo port ships no `mojo format` binary, so this is a lossless
 whitespace formatter written in Mojo:
 
 - strips trailing spaces and tabs on every line
 - expands leading tabs to 4 spaces
-- rounds leading indentation to the nearest multiple of 4 spaces
+- preserves exact space indentation levels (safe for both 2-space and 4-space code)
 - collapses runs of 3+ blank lines to one blank line
 - ensures a single trailing newline
 
-It never rewrites tokens or reflows code, so it cannot change semantics.
+It never alters relative indentation or rewrites tokens, so it cannot break semantics.
 """
 
 from std.collections import List
@@ -42,7 +41,8 @@ def format_mojo(text: String) -> String:
             out += "\n"
             continue
         blank_run = 0
-        # Measure leading indentation (tabs count as 4 spaces).
+        # Expand leading tabs to 4 spaces while preserving exact space indentation
+        # so 2-space indentation and continuation lines are never collapsed.
         var indent = 0
         var i = 0
         while i < line.byte_length():
@@ -55,8 +55,7 @@ def format_mojo(text: String) -> String:
                 break
             i += 1
         var rest = substr(line, i, line.byte_length())
-        var rounded = ((indent + 2) // 4) * 4
-        for _ in range(rounded):
+        for _ in range(indent):
             out += " "
         out += rest
         out += "\n"

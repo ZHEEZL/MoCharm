@@ -39,8 +39,10 @@ if (Test-Path $fontsSrc) {
     $fontsDst = Join-Path $pkgDir 'fonts'
     New-Item -ItemType Directory -Force -Path $fontsDst | Out-Null
     Copy-Item -Force "$fontsSrc\*.ttf" $fontsDst
+    if (Test-Path (Join-Path $fontsSrc 'OFL.txt')) { Copy-Item -Force (Join-Path $fontsSrc 'OFL.txt') $fontsDst }
     if (Test-Path (Join-Path $fontsSrc 'OFL-Notice.txt')) { Copy-Item -Force (Join-Path $fontsSrc 'OFL-Notice.txt') $fontsDst }
 }
+if (Test-Path (Join-Path $root 'LICENSE')) { Copy-Item -Force (Join-Path $root 'LICENSE') (Join-Path $pkgDir 'LICENSE') }
 Copy-Item -Force (Join-Path $root 'third_party\scintilla\License.txt') (Join-Path $pkgDir 'Scintilla-License.txt')
 Copy-Item -Force (Join-Path $root 'README.md') (Join-Path $pkgDir 'README.md')
 

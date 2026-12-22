@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory = $true)][int]$ProcessId,
     [Parameter(Mandatory = $true)][int]$Action,
-    [string]$Dump = 'D:\projects\moJoJo\build\ui_dump.txt',
+    [string]$Dump = (Join-Path (Split-Path -Parent $PSScriptRoot) 'build\ui_dump.txt'),
     [int]$Index = 0
 )
 Add-Type @'

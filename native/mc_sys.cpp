@@ -500,21 +500,15 @@ static const int PROC_MAX = 8;
 static ProcSlot g_procs[PROC_MAX];
 static std::mutex g_procMu;
 
-void mc_procs_init() {}
-
-static void proc_reader(ProcSlot* p) {
-    char buf[4096];
-    DWORD n = 0;
-    while (ReadFile(p->hReadPipe, buf, sizeof(buf), &n, nullptr) && n > 0) {
-        std::lock_guard<std::mutex> lk(p->mu);
-        if (p->out.size() < (64u << 20)) p->out.append(buf, (size_t)n);
-    }
-    CloseHandle(p->hReadPipe);
-    p->hReadPipe = nullptr;
+void mc_procs_init() {
+    // Prevent cmd.exe and CreateProcess from resolving bare executables in the
+    // current working directory (e.g., an untrusted repo's git.bat/git.exe).
+    SetEnvironmentVariableW(L"NoDefaultCurrentDirectoryInExePath", L"1");
 }
 
-MC_API int mc_proc_start(const char* cmdline_utf8, int cmd_len, const char* cwd_utf8, int cwd_len) {
-    if (!cmdline_utf8 || cmd_len <= 0) return -1;
+static void proc_reader(ProcSlot* p);
+
+static int proc_start_impl(const wchar_t* app_name, std::wstring wcmd, const char* cwd_utf8, int cwd_len) {
     std::lock_guard<std::mutex> lk(g_procMu);
     int idx = -1;
     for (int i = 0; i < PROC_MAX; i++) {
@@ -534,7 +528,6 @@ MC_API int mc_proc_start(const char* cmdline_utf8, int cmd_len, const char* cwd_
     SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
     SetHandleInformation(inWrite, HANDLE_FLAG_INHERIT, 0);
 
-    std::wstring wcmd = L"cmd.exe /d /s /c \"" + mc_w(cmdline_utf8, cmd_len) + L"\"";
     std::wstring wcwd = mc_w(cwd_utf8, cwd_len);
     STARTUPINFOW si{};
     si.cb = sizeof(si);
@@ -546,8 +539,8 @@ MC_API int mc_proc_start(const char* cmdline_utf8, int cmd_len, const char* cwd_
     PROCESS_INFORMATION pi{};
     std::vector<wchar_t> cmdbuf(wcmd.begin(), wcmd.end());
     cmdbuf.push_back(L'\0');
-    BOOL ok = CreateProcessW(nullptr, cmdbuf.data(), nullptr, nullptr, TRUE,
-                             CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, nullptr,
+    BOOL ok = CreateProcessW(app_name, cmdbuf.data(), nullptr, nullptr, TRUE,
+                             CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED, nullptr,
                              wcwd.empty() ? nullptr : wcwd.c_str(), &si, &pi);
     CloseHandle(outWrite);
     CloseHandle(inRead);
@@ -574,8 +567,39 @@ MC_API int mc_proc_start(const char* cmdline_utf8, int cmd_len, const char* cwd_
         SetInformationJobObject(p->hJob, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
         AssignProcessToJobObject(p->hJob, p->hProcess);
     }
+    ResumeThread(pi.hThread);
     p->reader = std::thread(proc_reader, p);
     return idx + 1;
+}
+
+static void proc_reader(ProcSlot* p) {
+    char buf[4096];
+    DWORD n = 0;
+    while (ReadFile(p->hReadPipe, buf, sizeof(buf), &n, nullptr) && n > 0) {
+        std::lock_guard<std::mutex> lk(p->mu);
+        if (p->out.size() < (64u << 20)) p->out.append(buf, (size_t)n);
+    }
+    CloseHandle(p->hReadPipe);
+    p->hReadPipe = nullptr;
+}
+
+MC_API int mc_proc_start(const char* cmdline_utf8, int cmd_len, const char* cwd_utf8, int cwd_len) {
+    if (!cmdline_utf8 || cmd_len <= 0) return -1;
+    std::wstring wcmd = L"cmd.exe /d /s /c \"" + mc_w(cmdline_utf8, cmd_len) + L"\"";
+    return proc_start_impl(nullptr, std::move(wcmd), cwd_utf8, cwd_len);
+}
+
+MC_API int mc_proc_start_direct(const char* exe_utf8, int exe_len, const char* args_utf8, int args_len,
+                                const char* cwd_utf8, int cwd_len) {
+    if (!exe_utf8 || exe_len <= 0) return -1;
+    std::wstring wexe = mc_w(exe_utf8, exe_len);
+    std::wstring wargs = mc_w(args_utf8, args_len);
+    std::wstring wcmd = L"\"" + wexe + L"\"";
+    if (!wargs.empty()) {
+        wcmd += L" ";
+        wcmd += wargs;
+    }
+    return proc_start_impl(wexe.c_str(), std::move(wcmd), cwd_utf8, cwd_len);
 }
 
 static ProcSlot* proc_get(int id) {
@@ -1153,6 +1177,30 @@ MC_API int mc_fs_read(const char* p, int plen, char* out, int cap) {
     return ok ? (int)n : -1;
 }
 
+// Detect UTF-16 BOM (returns 2) or NUL bytes / binary content (returns 1).
+// Returns 0 for valid UTF-8 / ASCII text (or unreadable/empty files).
+MC_API int mc_fs_is_binary(const char* p, int plen) {
+    std::wstring w = fs_w(p, plen);
+    if (w.empty()) return 0;
+    HANDLE h = CreateFileW(w.c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    unsigned char buf[8192];
+    DWORD n = 0;
+    BOOL ok = ReadFile(h, buf, sizeof(buf), &n, nullptr);
+    CloseHandle(h);
+    if (!ok || n == 0) return 0;
+    if (n >= 2 && ((buf[0] == 0xFF && buf[1] == 0xFE) || (buf[0] == 0xFE && buf[1] == 0xFF))) {
+        return 2;
+    }
+    for (DWORD i = 0; i < n; i++) {
+        if (buf[i] == 0x00) return 1;
+    }
+    return 0;
+}
+
+// Atomic write: write to a sibling temp file, flush to disk, then replace target.
 MC_API int mc_fs_write(const char* p, int plen, const char* data, int dlen) {
     std::wstring w = fs_w(p, plen);
     if (w.empty()) return 0;
@@ -1161,13 +1209,36 @@ MC_API int mc_fs_write(const char* p, int plen, const char* data, int dlen) {
         std::wstring parent = w.substr(0, pos);
         if (!(parent.size() == 2 && parent[1] == L':')) mkdirs_w(parent);
     }
-    HANDLE h = CreateFileW(w.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+    static std::atomic<unsigned int> s_tmpSeq{0};
+    unsigned int seq = ++s_tmpSeq;
+    std::wstring tmp = w + L".mojojo.tmp." + std::to_wstring(GetCurrentProcessId())
+                     + L"." + std::to_wstring(seq);
+    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return 0;
-    DWORD written = 0;
-    BOOL ok = dlen > 0 ? WriteFile(h, data, (DWORD)dlen, &written, nullptr) : TRUE;
+    int left = dlen > 0 ? dlen : 0;
+    const char* ptr = data;
+    BOOL ok = TRUE;
+    while (left > 0) {
+        DWORD written = 0;
+        if (!WriteFile(h, ptr, (DWORD)left, &written, nullptr) || written == 0) {
+            ok = FALSE;
+            break;
+        }
+        ptr += written;
+        left -= (int)written;
+    }
+    if (ok) FlushFileBuffers(h);
     CloseHandle(h);
-    return (ok && (int)written == dlen) ? 1 : 0;
+    if (!ok) {
+        DeleteFileW(tmp.c_str());
+        return 0;
+    }
+    if (!MoveFileExW(tmp.c_str(), w.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmp.c_str());
+        return 0;
+    }
+    return 1;
 }
 
 MC_API int mc_fs_mkdirs(const char* p, int len) {
@@ -1280,13 +1351,15 @@ MC_API int mc_which(const char* name, int nlen, char* out, int cap) {
     while (start <= path.size()) {
         size_t semi = path.find(L';', start);
         std::wstring dir = path.substr(start, semi == std::wstring::npos ? std::wstring::npos : semi - start);
-        if (!dir.empty()) {
+        if (!dir.empty() && dir != L"." && dir != L".\\") {
             if (dir.back() == L'\\' || dir.back() == L'/') dir.pop_back();
-            std::wstring cand = dir + L"\\" + exe;
-            DWORD a = GetFileAttributesW(cand.c_str());
-            if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) {
-                fs_put_utf8(cand, out, cap);
-                return 1;
+            if (dir.size() >= 2 && dir[1] == L':') {
+                std::wstring cand = dir + L"\\" + exe;
+                DWORD a = GetFileAttributesW(cand.c_str());
+                if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) {
+                    fs_put_utf8(cand, out, cap);
+                    return 1;
+                }
             }
         }
         if (semi == std::wstring::npos) break;
@@ -1295,19 +1368,18 @@ MC_API int mc_which(const char* name, int nlen, char* out, int cap) {
     return 0;
 }
 
-// Run a short external command synchronously (e.g., git status / rev-parse / diff)
-// with a hard timeout so UI stays snappy. Output is truncated to `cap - 1`.
-MC_API int mc_proc_run_sync(const char* cmdline_utf8, int cmd_len, const char* cwd_utf8, int cwd_len,
-                            char* out, int cap, int timeout_ms) {
+static int proc_run_impl(const wchar_t* app_name, std::wstring wcmd, const char* cwd_utf8, int cwd_len,
+                         char* out, int cap, int timeout_ms, int* out_len) {
+    if (out_len) *out_len = 0;
     if (out && cap > 0) out[0] = 0;
-    if (!cmdline_utf8 || cmd_len <= 0) return -1;
     SECURITY_ATTRIBUTES sa{};
     sa.nLength = sizeof(sa);
     sa.bInheritHandle = TRUE;
     HANDLE outRead = nullptr, outWrite = nullptr;
     if (!CreatePipe(&outRead, &outWrite, &sa, 0)) return -1;
     SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
-    std::wstring wcmd = L"cmd.exe /d /s /c \"" + mc_w(cmdline_utf8, cmd_len) + L"\"";
+    HANDLE nulIn = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     std::wstring wcwd = mc_w(cwd_utf8, cwd_len);
     STARTUPINFOW si{};
     si.cb = sizeof(si);
@@ -1315,29 +1387,40 @@ MC_API int mc_proc_run_sync(const char* cmdline_utf8, int cmd_len, const char* c
     si.wShowWindow = SW_HIDE;
     si.hStdOutput = outWrite;
     si.hStdError = outWrite;
-    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdInput = (nulIn != INVALID_HANDLE_VALUE) ? nulIn : GetStdHandle(STD_INPUT_HANDLE);
     PROCESS_INFORMATION pi{};
     std::vector<wchar_t> cmdbuf(wcmd.begin(), wcmd.end());
     cmdbuf.push_back(L'\0');
-    BOOL ok = CreateProcessW(nullptr, cmdbuf.data(), nullptr, nullptr, TRUE,
-                             CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, nullptr,
+    BOOL ok = CreateProcessW(app_name, cmdbuf.data(), nullptr, nullptr, TRUE,
+                             CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED, nullptr,
                              wcwd.empty() ? nullptr : wcwd.c_str(), &si, &pi);
     CloseHandle(outWrite);
+    if (nulIn != INVALID_HANDLE_VALUE) CloseHandle(nulIn);
     if (!ok) {
         CloseHandle(outRead);
         return -1;
     }
+    HANDLE hJob = CreateJobObjectW(nullptr, nullptr);
+    if (hJob) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
+        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
+        AssignProcessToJobObject(hJob, pi.hProcess);
+    }
+    ResumeThread(pi.hThread);
+
     std::string acc;
-    DWORD startTick = GetTickCount();
-    DWORD maxWait = (timeout_ms > 0) ? (DWORD)timeout_ms : 4000;
+    ULONGLONG startTick = GetTickCount64();
+    ULONGLONG maxWait = (timeout_ms > 0) ? (ULONGLONG)timeout_ms : 4000ULL;
     char buf[4096];
+    bool timedOut = false;
     while (true) {
         DWORD avail = 0;
         if (PeekNamedPipe(outRead, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
             DWORD n = 0;
             DWORD toRead = std::min<DWORD>(avail, sizeof(buf));
             if (ReadFile(outRead, buf, toRead, &n, nullptr) && n > 0) {
-                if ((int)acc.size() < cap - 1) {
+                if (cap > 1 && (int)acc.size() < cap - 1) {
                     int keep = std::min<int>((int)n, (cap - 1) - (int)acc.size());
                     acc.append(buf, (size_t)keep);
                 }
@@ -1346,24 +1429,27 @@ MC_API int mc_proc_run_sync(const char* cmdline_utf8, int cmd_len, const char* c
         }
         DWORD wait = WaitForSingleObject(pi.hProcess, 15);
         if (wait == WAIT_OBJECT_0) {
-            // Drain remaining pipe data.
             while (PeekNamedPipe(outRead, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
                 DWORD n = 0;
                 if (!ReadFile(outRead, buf, std::min<DWORD>(avail, sizeof(buf)), &n, nullptr) || n == 0) break;
-                if ((int)acc.size() < cap - 1) {
+                if (cap > 1 && (int)acc.size() < cap - 1) {
                     int keep = std::min<int>((int)n, (cap - 1) - (int)acc.size());
                     acc.append(buf, (size_t)keep);
                 }
             }
             break;
         }
-        if (GetTickCount() - startTick > maxWait) {
+        if (GetTickCount64() - startTick > maxWait) {
+            timedOut = true;
+            if (hJob) TerminateJobObject(hJob, 1);
             TerminateProcess(pi.hProcess, 1);
             break;
         }
     }
     DWORD code = 0;
     GetExitCodeProcess(pi.hProcess, &code);
+    if (timedOut && code == 0) code = 124;
+    if (hJob) CloseHandle(hJob);
     CloseHandle(outRead);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
@@ -1371,6 +1457,32 @@ MC_API int mc_proc_run_sync(const char* cmdline_utf8, int cmd_len, const char* c
         int n = std::min((int)acc.size(), cap - 1);
         memcpy(out, acc.data(), (size_t)n);
         out[n] = 0;
+        if (out_len) *out_len = n;
     }
     return (int)code;
+}
+
+// Run an executable directly (NO cmd.exe) with exact raw byte length (preserves NUL bytes).
+MC_API int mc_proc_run_direct(const char* exe_utf8, int exe_len, const char* args_utf8, int args_len,
+                              const char* cwd_utf8, int cwd_len, char* out, int cap, int timeout_ms,
+                              int* out_len) {
+    if (out_len) *out_len = 0;
+    if (out && cap > 0) out[0] = 0;
+    if (!exe_utf8 || exe_len <= 0) return -1;
+    std::wstring wexe = mc_w(exe_utf8, exe_len);
+    std::wstring wargs = mc_w(args_utf8, args_len);
+    std::wstring wcmd = L"\"" + wexe + L"\"";
+    if (!wargs.empty()) {
+        wcmd += L" ";
+        wcmd += wargs;
+    }
+    return proc_run_impl(wexe.c_str(), std::move(wcmd), cwd_utf8, cwd_len, out, cap, timeout_ms, out_len);
+}
+
+// Run a short external command synchronously via cmd.exe (with Job Object timeout).
+MC_API int mc_proc_run_sync(const char* cmdline_utf8, int cmd_len, const char* cwd_utf8, int cwd_len,
+                            char* out, int cap, int timeout_ms) {
+    if (!cmdline_utf8 || cmd_len <= 0) return -1;
+    std::wstring wcmd = L"cmd.exe /d /s /c \"" + mc_w(cmdline_utf8, cmd_len) + L"\"";
+    return proc_run_impl(nullptr, std::move(wcmd), cwd_utf8, cwd_len, out, cap, timeout_ms, nullptr);
 }

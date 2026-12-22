@@ -54,6 +54,11 @@ def detect_sdk(settings_sdk: String) -> Sdk:
     var s = _resolve(settings_sdk)
     if s.found:
         return s
+    var env_cmd = host.getenv("MOJO_CMD")
+    if env_cmd.byte_length() > 0:
+        s = _resolve(env_cmd)
+        if s.found:
+            return s
     var env = host.getenv("MOJO_HOME")
     if env.byte_length() > 0:
         s = _resolve(env)
@@ -83,8 +88,4 @@ def detect_sdk(settings_sdk: String) -> Sdk:
         s = _resolve(join(join(user_prof, ".pixi"), "bin"))
         if s.found:
             return s
-    # Development fallback used on the author's machine; override in Settings.
-    s = _check_file("D:\\projects\\mojo\\windows\\out\\opt\\mojo.cmd")
-    if s.found:
-        return s
     return Sdk("", "", False, False)

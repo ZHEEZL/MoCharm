@@ -899,6 +899,56 @@ def get_exe_dir() -> String:
     return String(unsafe_from_utf8=Span(unsafe_ptr=buf.unsafe_ptr(), length=n))
 
 
+def fs_is_binary(path: String) -> Int:
+    return Int(external_call["mc_fs_is_binary", Int32](path.unsafe_ptr(), Int32(path.byte_length())))
+
+
+def proc_start_direct(exe: String, args: String, cwd: String) -> Int:
+    return Int(
+        external_call["mc_proc_start_direct", Int32](
+            exe.unsafe_ptr(),
+            Int32(exe.byte_length()),
+            args.unsafe_ptr(),
+            Int32(args.byte_length()),
+            cwd.unsafe_ptr(),
+            Int32(cwd.byte_length()),
+        )
+    )
+
+
+def proc_run_direct_bytes(
+    exe: String, args: String, cwd: String, timeout_ms: Int = 4000
+) -> Tuple[Int, List[Byte], Int]:
+    var cap = 256 * 1024
+    var buf = List[Byte](length=cap, fill=0)
+    var out_len = List[Int32](length=1, fill=0)
+    var code = Int(
+        external_call["mc_proc_run_direct", Int32](
+            exe.unsafe_ptr(),
+            Int32(exe.byte_length()),
+            args.unsafe_ptr(),
+            Int32(args.byte_length()),
+            cwd.unsafe_ptr(),
+            Int32(cwd.byte_length()),
+            buf.unsafe_ptr(),
+            Int32(cap),
+            Int32(timeout_ms),
+            out_len.unsafe_ptr(),
+        )
+    )
+    return (code, buf^, Int(out_len[0]))
+
+
+def proc_run_direct(
+    exe: String, args: String, cwd: String, timeout_ms: Int = 4000
+) -> Tuple[Int, String]:
+    var r = proc_run_direct_bytes(exe, args, cwd, timeout_ms)
+    var n = r[2]
+    if n <= 0:
+        return (r[0], String())
+    return (r[0], String(unsafe_from_utf8=Span(unsafe_ptr=r[1].unsafe_ptr(), length=n)))
+
+
 def proc_run_sync(cmdline: String, cwd: String, timeout_ms: Int = 4000) -> Tuple[Int, String]:
     var cap = 256 * 1024
     var buf = List[Byte](length=cap, fill=0)

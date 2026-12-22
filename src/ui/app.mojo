@@ -298,6 +298,7 @@ from src.workspace.search import (
     Match,
     search_project,
     find_usages,
+    count_rename_in_project,
     rename_in_project,
     collect_project_files,
 )
@@ -333,7 +334,10 @@ from src.git.repo import (
     GitFile,
     GitCommit,
     empty_git,
+    git_exe_path,
+    win_quote_arg,
     refresh_git,
+    refresh_git_preserving,
     git_commit_files,
     git_diff,
     git_stage_all,
@@ -348,6 +352,7 @@ from src.compiler.runner import (
     Job,
     empty_job,
     start_job,
+    start_job_direct,
     poll_job,
     kill_job,
     run_file_command,
@@ -364,6 +369,7 @@ from src.compiler.runner import (
     JOB_CLONE,
     JOB_EMIT,
     JOB_INSTALL_SDK,
+    JOB_GIT_OP,
 )
 from src.compiler.diagnostics import (
     Diag,
@@ -1619,7 +1625,9 @@ struct App(Movable):
             self.git = empty_git()
             self.git_commit_changed = List[GitFile]()
             return
-        self.git = refresh_git(self.project.root, self.git_branch_filter)
+        # Preserve user checkbox selections across refreshes.
+        var fresh = refresh_git_preserving(self.project.root, self.git_branch_filter, self.git)
+        self.git = fresh^
         self.git_check_ms = host.time_ms()
         if self.git_sel >= len(self.git.files):
             self.git_sel = len(self.git.files) - 1
@@ -2093,6 +2101,27 @@ struct App(Movable):
             self.rename_msg = "Open a folder to rename"
             self.draw_popup()
             return
+        var preview = count_rename_in_project(root, self.rename_old)
+        if preview[0] == 0:
+            self.rename_msg = "No code occurrences of '" + self.rename_old + "' found"
+            self.draw_popup()
+            return
+        var ok_ren = host.confirm(
+            "Confirm Rename",
+            "Replace "
+            + String(preview[0])
+            + " code occurrence(s) of '"
+            + self.rename_old
+            + "' with '"
+            + new_word
+            + "' across "
+            + String(preview[1])
+            + " .mojo file(s)?\n\n(String literals and # comments are skipped.)",
+        )
+        if ok_ren != 1:
+            self.status_msg = "Rename cancelled"
+            self.dirty = True
+            return
         var n = rename_in_project(root, self.rename_old, new_word)
         self.close_popup()
         for k in range(len(self.tabs)):
@@ -2324,10 +2353,21 @@ struct App(Movable):
             self.clone_msg = "Folder already exists: " + target
             self.draw_popup()
             return
+        var gexe = git_exe_path()
+        if gexe.byte_length() == 0:
+            self.clone_msg = "git.exe not found in PATH"
+            self.draw_popup()
+            return
         self.clone_target = target
         self.clone_busy = True
         self.clone_msg = "Cloning into " + target + "..."
-        self.job = start_job(JOB_CLONE, "Cloning " + tail, clone_command(url, target), base)
+        self.job = start_job_direct(
+            JOB_CLONE,
+            "Cloning " + tail,
+            gexe,
+            "clone -- " + win_quote_arg(url) + " " + win_quote_arg(target),
+            base,
+        )
         self.animating = self.job_active()
         host.set_animating(self.animating)
         self.draw_popup()
@@ -2386,6 +2426,17 @@ struct App(Movable):
             var cmd = decode_plugin_escapes(pl.action_cmd)
             if cmd.byte_length() == 0:
                 return
+            if pl.from_project:
+                var trust = host.confirm(
+                    "Untrusted Project Plugin",
+                    "This plugin comes from the project folder (.mojojo/plugins) and wants to run:\n\n"
+                    + cmd
+                    + "\n\nDo you trust this project and want to execute this command?",
+                )
+                if trust != 1:
+                    self.status_msg = "Cancelled project plugin: " + pl.name
+                    self.dirty = True
+                    return
             var cwd = self.project.root if self.project.root.byte_length() > 0 else host.fs_config_dir()
             self.job = start_job(JOB_RUN_EXE, "Plugin: " + pl.name, "chcp 65001>nul & " + cmd, cwd)
             self._show_run_panel()
@@ -2402,6 +2453,23 @@ struct App(Movable):
             if path_eq(self.tabs[k].path, full):
                 return k
         if not host.fs_exists(full):
+            return -1
+        var bin_kind = host.fs_is_binary(full)
+        if bin_kind == 2:
+            host.msgbox(
+                "Unsupported file encoding",
+                "Cannot open UTF-16 encoded file:\n"
+                + full
+                + "\n\nConvert the file to UTF-8 first to avoid truncation or data loss.",
+            )
+            return -1
+        if bin_kind == 1:
+            host.msgbox(
+                "Binary file detected",
+                "Cannot open file containing NUL bytes:\n"
+                + full
+                + "\n\nOpening binary files in the text editor is blocked to protect the file.",
+            )
             return -1
         var text = strip_bom(host.fs_read(full))
         self.tabs.append(Tab(full, file_name(full), text, False, 1, 1, 0, 0, False, detect_eol(text), host.fs_mtime(full)))
@@ -2476,6 +2544,37 @@ struct App(Movable):
         var idx = self.active
         if self.tabs[idx].path.byte_length() == 0:
             return self.save_as_active()
+        var path = self.tabs[idx].path
+        var disk_mt = host.fs_mtime(path)
+        if disk_mt != 0 and self.tabs[idx].mtime != 0 and disk_mt != self.tabs[idx].mtime:
+            var cr = host.confirm(
+                "File changed on disk",
+                "\""
+                + self.tabs[idx].name
+                + "\" was modified outside moJoJo.\n\n"
+                + "Yes = Overwrite disk file with your changes\n"
+                + "No = Reload from disk (discarding unsaved changes)\n"
+                + "Cancel = Abort save",
+            )
+            if cr < 0:
+                self.status_msg = "Save cancelled"
+                self.dirty = True
+                return False
+            if cr == 0:
+                var bin_kind = host.fs_is_binary(path)
+                if bin_kind != 0:
+                    host.msgbox("Cannot reload", "File on disk is now binary or UTF-16:\n" + path)
+                    return False
+                var fresh = strip_bom(host.fs_read(path))
+                self.tabs[idx].text = fresh
+                self.tabs[idx].mtime = disk_mt
+                self.tabs[idx].dirty = False
+                scintilla.set_text(fresh)
+                self.refresh_lex()
+                self._update_title()
+                self.status_msg = "Reloaded " + self.tabs[idx].name + " from disk"
+                self.dirty = True
+                return False
         var text = scintilla.get_text()
         self.tabs[idx].eol = scintilla.get_eol_mode()
         if host.fs_write(self.tabs[idx].path, text):
@@ -2566,11 +2665,20 @@ struct App(Movable):
                 else:
                     if not self.save_active():
                         return
+        var prev_act = self.active
+        var closing_active = (idx == prev_act)
         var nt = List[Tab]()
         for k in range(len(self.tabs)):
             if k != idx:
                 nt.append(self.tabs[k].copy())
         self.tabs = nt^
+        if not closing_active and prev_act >= 0:
+            # Active tab was NOT closed: keep its live Scintilla buffer and undo stack untouched!
+            self.active = prev_act - 1 if idx < prev_act else prev_act
+            self._update_title()
+            self._save_session_state()
+            self.dirty = True
+            return
         self.active = -1
         if len(self.tabs) == 0:
             if self.sci_visible:
@@ -2750,6 +2858,15 @@ struct App(Movable):
             self.output_stick = True
             if self.popup_kind == POPUP_SETTINGS:
                 self.draw_popup()
+        elif kind == JOB_GIT_OP:
+            if code == 0:
+                self.job.output += "\n[moJoJo] " + self.job.label + " succeeded.\n"
+                self.status_msg = self.job.label + " succeeded"
+            else:
+                self.job.output += "\n[moJoJo] " + self.job.label + " failed (exit code " + String(code) + ")\n"
+                self.status_msg = self.job.label + " failed (see Run panel)"
+            self.output_stick = True
+            self._refresh_git_now()
         self.animating = False
         host.set_animating(False)
         self.dirty = True
@@ -2778,6 +2895,29 @@ struct App(Movable):
             if not self.save_active():
                 return False
         return True
+
+    def _start_git_op(mut self, label: String, args: String) -> None:
+        if self.project.root.byte_length() == 0:
+            self.status_msg = "No project open"
+            self.dirty = True
+            return
+        if self.job_active():
+            self.status_msg = "A process is already running (F9 to stop)"
+            self.dirty = True
+            return
+        var gexe = git_exe_path()
+        if gexe.byte_length() == 0:
+            self.status_msg = "git.exe not found in PATH"
+            self.dirty = True
+            return
+        self.job = start_job_direct(JOB_GIT_OP, label, gexe, args, self.project.root)
+        self._show_run_panel()
+        self.animating = self.job_active()
+        host.set_animating(self.animating)
+        self.status_msg = label + "..."
+        self.dirty = True
+        if self.job.done:
+            self._on_job_finished()
 
     def _start_install_mojo(mut self) -> None:
         if self.job_active():
@@ -3982,20 +4122,15 @@ struct App(Movable):
                 self.git_msg_text = ""
                 self.git_msg_focus = False
                 self.git_amend = False
-                var pr = git_push(self.project.root)
-                self.status_msg = pr[1]
-            self._refresh_git_now()
+                self._refresh_git_now()
+                self._start_git_op("Git Push", "push")
+            else:
+                self._refresh_git_now()
             self.dirty = True
         elif action == A_GIT_PUSH:
-            var r = git_push(self.project.root)
-            self.status_msg = r[1]
-            self._refresh_git_now()
-            self.dirty = True
+            self._start_git_op("Git Push", "push")
         elif action == A_GIT_PULL:
-            var r = git_pull(self.project.root)
-            self.status_msg = r[1]
-            self._refresh_git_now()
-            self.dirty = True
+            self._start_git_op("Git Pull", "pull")
         elif action == A_GIT_MSG_FIELD:
             self.git_msg_focus = True
             self.git_log_filter_focus = False

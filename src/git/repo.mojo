@@ -1,14 +1,15 @@
-"""Full PyCharm-style Git backend backed by the system `git` CLI."""
+"""Full PyCharm-style Git backend backed by direct `git.exe` invocation (no cmd.exe)."""
 
 from std.collections import List
 from src.platform import host
+from src.core.paths import join
 from src.core.util import split_lines, substr, str_strip, trim_cr, starts_with, str_find
 
 
 @fieldwise_init
 struct GitFile(Movable, Copyable, ImplicitlyCopyable):
-    var code: String     # e.g. "M", "A", "D", "?"
-    var path: String     # relative path inside repo
+    var code: String     # e.g. "M", "A", "D", "R", "?"
+    var path: String     # relative path inside repo (exact UTF-8, unquoted)
     var staged: Bool
     var checked: Bool    # PyCharm Commit sidebar checkbox
 
@@ -47,17 +48,47 @@ def empty_git() -> GitState:
     )
 
 
-def _escape_arg(s: String) -> String:
-    var out = String()
-    for i in range(s.byte_length()):
+def git_exe_path() -> String:
+    """Resolve `git.exe` strictly from PATH / standard install dirs (never CWD)."""
+    var w = host.which("git.exe")
+    if w.byte_length() > 0:
+        return w
+    var pf = host.getenv("ProgramFiles")
+    if pf.byte_length() > 0:
+        var cand = join(join(join(pf, "Git"), "cmd"), "git.exe")
+        if host.fs_exists(cand):
+            return cand
+    var pf86 = host.getenv("ProgramFiles(x86)")
+    if pf86.byte_length() > 0:
+        var cand = join(join(join(pf86, "Git"), "cmd"), "git.exe")
+        if host.fs_exists(cand):
+            return cand
+    return String()
+
+
+def win_quote_arg(s: String) -> String:
+    """Quote a single argument for Win32 CommandLineToArgvW (direct CreateProcessW)."""
+    var out = String("\"")
+    var bs = 0
+    var n = s.byte_length()
+    for i in range(n):
         var c = Int(s.unsafe_ptr()[i])
-        if c == 34:  # "
-            out += "\\\""
-        elif c == 10 or c == 13:
-            out += " "
+        if c == 92:  # '\'
+            bs += 1
+        elif c == 34:  # '"'
+            for _ in range(bs * 2 + 1):
+                out += "\\"
+            out += "\""
+            bs = 0
         else:
+            for _ in range(bs):
+                out += "\\"
+            bs = 0
             out += substr(s, i, i + 1)
-    return out
+    for _ in range(bs * 2):
+        out += "\\"
+    out += "\""
+    return out^
 
 
 def _split_sep(line: String, sep_byte: Int) -> List[String]:
@@ -72,28 +103,70 @@ def _split_sep(line: String, sep_byte: Int) -> List[String]:
     return out^
 
 
+def _split_nul_bytes(buf: List[Byte], length: Int) -> List[String]:
+    var out = List[String]()
+    var s = 0
+    var lim = min(length, len(buf))
+    for i in range(lim):
+        if buf[i] == 0:
+            if i > s:
+                out.append(String(unsafe_from_utf8=Span(unsafe_ptr=buf.unsafe_ptr() + s, length=i - s)))
+            else:
+                out.append(String())
+            s = i + 1
+    if s < lim:
+        out.append(String(unsafe_from_utf8=Span(unsafe_ptr=buf.unsafe_ptr() + s, length=lim - s)))
+    return out^
+
+
+def _write_temp_msg(msg: String) -> String:
+    var path = join(host.fs_temp_dir(), "mojojo_commit_msg_" + String(host.time_ms()) + ".txt")
+    if host.fs_write(path, msg):
+        return path
+    return String()
+
+
 def refresh_git(root: String, branch_filter: String = "") -> GitState:
     if root.byte_length() == 0 or not host.fs_is_dir(root):
         return empty_git()
-    var br_res = host.proc_run_sync("git rev-parse --abbrev-ref HEAD", root, 2000)
-    if br_res[0] != 0:
+    var git_exe = git_exe_path()
+    if git_exe.byte_length() == 0:
         return empty_git()
-    var branch = str_strip(br_res[1])
+
+    var br_res = host.proc_run_direct(git_exe, "rev-parse --abbrev-ref HEAD", root, 2500)
+    var branch = String()
+    if br_res[0] == 0:
+        branch = str_strip(br_res[1])
+    else:
+        # Handle brand-new `git init` repo with unborn HEAD.
+        var chk = host.proc_run_direct(git_exe, "rev-parse --is-inside-work-tree", root, 2000)
+        if chk[0] != 0 or str_strip(chk[1]) != "true":
+            return empty_git()
+        var sym = host.proc_run_direct(git_exe, "symbolic-ref --short HEAD", root, 2000)
+        branch = str_strip(sym[1]) if sym[0] == 0 else "main"
     if branch.byte_length() == 0:
         branch = "HEAD"
 
-    # 1) Working tree status (files for Commit sidebar)
-    var st_res = host.proc_run_sync("git status --porcelain", root, 2500)
+    # 1) Working tree status using --porcelain -z (handles spaces & Cyrillic cleanly)
+    var st_res = host.proc_run_direct_bytes(
+        git_exe, "-c core.quotepath=false status --porcelain -z", root, 3000
+    )
     var files = List[GitFile]()
-    if st_res[0] == 0 and st_res[1].byte_length() > 0:
-        var lines = split_lines(st_res[1])
-        for k in range(len(lines)):
-            var ln = trim_cr(lines[k])
-            if ln.byte_length() < 4:
+    if st_res[0] == 0 and st_res[2] > 0:
+        var recs = _split_nul_bytes(st_res[1], st_res[2])
+        var idx = 0
+        while idx < len(recs):
+            var rec = recs[idx]
+            idx += 1
+            if rec.byte_length() < 4:
                 continue
-            var x = Int(ln.unsafe_ptr()[0])
-            var y = Int(ln.unsafe_ptr()[1])
-            var rel = str_strip(substr(ln, 3, ln.byte_length()))
+            var x = Int(rec.unsafe_ptr()[0])
+            var y = Int(rec.unsafe_ptr()[1])
+            var rel = substr(rec, 3, rec.byte_length())
+            # For renames/copies in porcelain -z, the next NUL record is orig_path; consume it.
+            if x == 82 or x == 67 or y == 82 or y == 67:
+                if idx < len(recs):
+                    idx += 1
             if rel.byte_length() == 0:
                 continue
             var code = "M"
@@ -105,15 +178,17 @@ def refresh_git(root: String, branch_filter: String = "") -> GitState:
                 code = "A"
             elif x == 68 or y == 68:
                 code = "D"
-            elif x == 82:
+            elif x == 82 or y == 82:
                 code = "R"
+            elif x == 67 or y == 67:
+                code = "C"
             files.append(GitFile(code, rel, staged, True))
             if len(files) >= 200:
                 break
 
     # 2) Local & Remote branches
     var locals = List[String]()
-    var lb_res = host.proc_run_sync("git branch --format=%(refname:short)", root, 2000)
+    var lb_res = host.proc_run_direct(git_exe, "branch --format=%(refname:short)", root, 2500)
     if lb_res[0] == 0 and lb_res[1].byte_length() > 0:
         var blines = split_lines(lb_res[1])
         for k in range(len(blines)):
@@ -122,7 +197,7 @@ def refresh_git(root: String, branch_filter: String = "") -> GitState:
                 locals.append(b)
 
     var remotes = List[String]()
-    var rb_res = host.proc_run_sync("git branch -r --format=%(refname:short)", root, 2000)
+    var rb_res = host.proc_run_direct(git_exe, "branch -r --format=%(refname:short)", root, 2500)
     if rb_res[0] == 0 and rb_res[1].byte_length() > 0:
         var rlines = split_lines(rb_res[1])
         for k in range(len(rlines)):
@@ -132,10 +207,15 @@ def refresh_git(root: String, branch_filter: String = "") -> GitState:
 
     # 3) Commit history log (for PyCharm Git Log)
     var commits = List[GitCommit]()
-    var log_cmd = "git log -n 60 --date=format:%d.%m.%Y,%H:%M --pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%ad%x1f%D%x1f%P"
-    if branch_filter.byte_length() > 0:
-        log_cmd = "git log -n 60 \"" + _escape_arg(branch_filter) + "\" --date=format:%d.%m.%Y,%H:%M --pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%ad%x1f%D%x1f%P"
-    var lg_res = host.proc_run_sync(log_cmd, root, 3000)
+    var log_args = String(
+        "log -n 60 --date=format:%d.%m.%Y,%H:%M --pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%ad%x1f%D%x1f%P"
+    )
+    if branch_filter.byte_length() > 0 and not starts_with(branch_filter, "-"):
+        log_args = (
+            "log -n 60 " + win_quote_arg(branch_filter)
+            + " --date=format:%d.%m.%Y,%H:%M --pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%ad%x1f%D%x1f%P"
+        )
+    var lg_res = host.proc_run_direct(git_exe, log_args, root, 3500)
     if lg_res[0] == 0 and lg_res[1].byte_length() > 0:
         var clines = split_lines(lg_res[1])
         for k in range(len(clines)):
@@ -148,7 +228,6 @@ def refresh_git(root: String, branch_filter: String = "") -> GitState:
             var refs = parts[5] if len(parts) > 5 else ""
             var parents = str_strip(parts[6]) if len(parts) > 6 else ""
             var is_merge = str_find(parents, " ") > 0
-            # Format date "dd.mm.yyyy,HH:MM" -> "dd.mm.yyyy, HH:MM"
             var dstr = parts[4]
             var comma = str_find(dstr, ",")
             if comma > 0:
@@ -158,25 +237,47 @@ def refresh_git(root: String, branch_filter: String = "") -> GitState:
     return GitState(True, branch, files^, locals^, remotes^, commits^, "")
 
 
+def refresh_git_preserving(root: String, branch_filter: String, prev: GitState) -> GitState:
+    var fresh = refresh_git(root, branch_filter)
+    var old_n = len(prev.files)
+    for k in range(len(fresh.files)):
+        var p = fresh.files[k].path
+        for j in range(old_n):
+            if prev.files[j].path == p:
+                fresh.files[k].checked = prev.files[j].checked
+                break
+    return fresh^
+
+
 def git_commit_files(root: String, commit_hash: String) -> List[GitFile]:
     var out = List[GitFile]()
-    if root.byte_length() == 0 or commit_hash.byte_length() == 0:
+    if root.byte_length() == 0 or commit_hash.byte_length() == 0 or starts_with(commit_hash, "-"):
         return out^
-    var res = host.proc_run_sync(
-        "git show --name-status --format= " + commit_hash, root, 2500
+    var git_exe = git_exe_path()
+    if git_exe.byte_length() == 0:
+        return out^
+    var res = host.proc_run_direct_bytes(
+        git_exe,
+        "-c core.quotepath=false show --name-status -z --format= " + win_quote_arg(commit_hash),
+        root,
+        3000,
     )
-    if res[0] != 0 or res[1].byte_length() == 0:
+    if res[0] != 0 or res[2] <= 0:
         return out^
-    var lines = split_lines(res[1])
-    for k in range(len(lines)):
-        var ln = trim_cr(lines[k])
-        if ln.byte_length() < 3:
+    var toks = _split_nul_bytes(res[1], res[2])
+    var i = 0
+    while i + 1 < len(toks):
+        var st = str_strip(toks[i])
+        i += 1
+        if st.byte_length() == 0:
             continue
-        var tab = str_find(ln, "\t")
-        if tab <= 0:
-            continue
-        var code = substr(ln, 0, 1)
-        var rel = str_strip(substr(ln, tab + 1, ln.byte_length()))
+        var code = substr(st, 0, 1)
+        var rel = toks[i]
+        i += 1
+        # Renames/copies emit: R100\0old\0new\0
+        if (code == "R" or code == "C") and i < len(toks):
+            rel = toks[i]
+            i += 1
         if rel.byte_length() > 0:
             out.append(GitFile(code, rel, True, True))
     return out^
@@ -185,10 +286,18 @@ def git_commit_files(root: String, commit_hash: String) -> List[GitFile]:
 def git_diff(root: String, rel_path: String) -> String:
     if root.byte_length() == 0 or rel_path.byte_length() == 0:
         return ""
-    var res = host.proc_run_sync("git -c core.safecrlf=false diff -- \"" + _escape_arg(rel_path) + "\"", root, 2500)
+    var git_exe = git_exe_path()
+    if git_exe.byte_length() == 0:
+        return "[git.exe not found in PATH]"
+    var q = win_quote_arg(rel_path)
+    var res = host.proc_run_direct(
+        git_exe, "-c core.quotepath=false -c core.safecrlf=false diff -- " + q, root, 3000
+    )
     if res[0] == 0 and str_strip(res[1]).byte_length() > 0:
         return res[1]
-    var res2 = host.proc_run_sync("git -c core.safecrlf=false diff --cached -- \"" + _escape_arg(rel_path) + "\"", root, 2500)
+    var res2 = host.proc_run_direct(
+        git_exe, "-c core.quotepath=false -c core.safecrlf=false diff --cached -- " + q, root, 3000
+    )
     if res2[0] == 0 and str_strip(res2[1]).byte_length() > 0:
         return res2[1]
     return "[No diff available — file may be untracked or clean]"
@@ -197,7 +306,10 @@ def git_diff(root: String, rel_path: String) -> String:
 def git_stage_all(root: String) -> Tuple[Bool, String]:
     if root.byte_length() == 0:
         return (False, "No project open")
-    var res = host.proc_run_sync("git add -A", root, 4000)
+    var git_exe = git_exe_path()
+    if git_exe.byte_length() == 0:
+        return (False, "git.exe not found in PATH")
+    var res = host.proc_run_direct(git_exe, "add -A", root, 4000)
     if res[0] == 0:
         return (True, "Staged all changes")
     return (False, "git add failed: " + str_strip(res[1]))
@@ -206,7 +318,10 @@ def git_stage_all(root: String) -> Tuple[Bool, String]:
 def git_rollback_file(root: String, rel_path: String) -> Tuple[Bool, String]:
     if root.byte_length() == 0 or rel_path.byte_length() == 0:
         return (False, "Select a file to rollback")
-    var res = host.proc_run_sync("git checkout -- \"" + _escape_arg(rel_path) + "\"", root, 3000)
+    var git_exe = git_exe_path()
+    if git_exe.byte_length() == 0:
+        return (False, "git.exe not found in PATH")
+    var res = host.proc_run_direct(git_exe, "checkout -- " + win_quote_arg(rel_path), root, 3500)
     if res[0] == 0:
         return (True, "Rolled back " + rel_path)
     return (False, "Rollback failed: " + str_strip(res[1]))
@@ -220,15 +335,56 @@ def git_commit_checked(
         return (False, "No project open")
     if msg.byte_length() == 0:
         return (False, "Enter a commit message")
-    var any_checked = False
+    var git_exe = git_exe_path()
+    if git_exe.byte_length() == 0:
+        return (False, "git.exe not found in PATH")
+
+    var checked = List[String]()
     for k in range(len(files)):
-        if files[k].checked:
-            any_checked = True
-            _ = host.proc_run_sync("git add -- \"" + _escape_arg(files[k].path) + "\"", root, 3000)
-    if not any_checked and not amend:
+        if files[k].checked and files[k].path.byte_length() > 0:
+            checked.append(files[k].path)
+    if len(checked) == 0 and not amend:
         return (False, "Check at least one file to commit")
-    var cmd = "git commit " + ("--amend " if amend else "") + "-m \"" + _escape_arg(msg) + "\""
-    var res = host.proc_run_sync(cmd, root, 5000)
+
+    var msg_file = _write_temp_msg(msg)
+    if msg_file.byte_length() == 0:
+        return (False, "Failed to write temporary commit message file")
+
+    var path_args = String()
+    for k in range(len(checked)):
+        if k > 0:
+            path_args += " "
+        path_args += win_quote_arg(checked[k])
+
+    # Stage only checked files (required so untracked checked files become known to git).
+    if len(checked) > 0:
+        var add_res = host.proc_run_direct(git_exe, "add -- " + path_args, root, 4000)
+        if add_res[0] != 0:
+            _ = host.fs_remove(msg_file)
+            return (False, "git add failed: " + str_strip(add_res[1]))
+
+    # Check whether HEAD exists; on unborn HEAD, `git commit --only -- <paths>` is rejected
+    # by some git versions, so handle unborn HEAD cleanly while keeping partial commits exact.
+    var has_head = host.proc_run_direct(git_exe, "rev-parse --verify HEAD", root, 2000)[0] == 0
+    var cmd_args = String("commit ")
+    if amend:
+        cmd_args += "--amend "
+    if len(checked) > 0:
+        if has_head:
+            cmd_args += "--only -F " + win_quote_arg(msg_file) + " -- " + path_args
+        else:
+            # Unborn branch: unstage any unchecked files first, then commit only checked paths.
+            for k in range(len(files)):
+                if not files[k].checked and files[k].staged:
+                    _ = host.proc_run_direct(
+                        git_exe, "rm --cached -- " + win_quote_arg(files[k].path), root, 2500
+                    )
+            cmd_args += "-F " + win_quote_arg(msg_file)
+    else:
+        cmd_args += "-F " + win_quote_arg(msg_file)
+
+    var res = host.proc_run_direct(git_exe, cmd_args, root, 6000)
+    _ = host.fs_remove(msg_file)
     if res[0] == 0:
         return (True, "Committed: " + msg)
     var err = str_strip(res[1])
@@ -243,7 +399,14 @@ def git_commit(root: String, message: String) -> Tuple[Bool, String]:
         return (False, "No project open")
     if msg.byte_length() == 0:
         return (False, "Enter a commit message")
-    var res = host.proc_run_sync("git commit -m \"" + _escape_arg(msg) + "\"", root, 5000)
+    var git_exe = git_exe_path()
+    if git_exe.byte_length() == 0:
+        return (False, "git.exe not found in PATH")
+    var msg_file = _write_temp_msg(msg)
+    if msg_file.byte_length() == 0:
+        return (False, "Failed to write temporary commit message file")
+    var res = host.proc_run_direct(git_exe, "commit -F " + win_quote_arg(msg_file), root, 6000)
+    _ = host.fs_remove(msg_file)
     if res[0] == 0:
         return (True, "Committed: " + msg)
     var err = str_strip(res[1])
@@ -255,7 +418,10 @@ def git_commit(root: String, message: String) -> Tuple[Bool, String]:
 def git_push(root: String) -> Tuple[Bool, String]:
     if root.byte_length() == 0:
         return (False, "No project open")
-    var res = host.proc_run_sync("git push", root, 15000)
+    var git_exe = git_exe_path()
+    if git_exe.byte_length() == 0:
+        return (False, "git.exe not found in PATH")
+    var res = host.proc_run_direct(git_exe, "push", root, 15000)
     if res[0] == 0:
         return (True, "Pushed to remote successfully")
     var err = str_strip(res[1])
@@ -267,7 +433,10 @@ def git_push(root: String) -> Tuple[Bool, String]:
 def git_pull(root: String) -> Tuple[Bool, String]:
     if root.byte_length() == 0:
         return (False, "No project open")
-    var res = host.proc_run_sync("git pull", root, 15000)
+    var git_exe = git_exe_path()
+    if git_exe.byte_length() == 0:
+        return (False, "git.exe not found in PATH")
+    var res = host.proc_run_direct(git_exe, "pull", root, 15000)
     if res[0] == 0:
         return (True, "Pulled latest changes")
     var err = str_strip(res[1])

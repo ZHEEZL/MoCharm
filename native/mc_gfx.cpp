@@ -389,7 +389,7 @@ static void replay(int s, HWND hwnd) {
             }
             case CMD_POLY: {
                 int n = c.i1;
-                const float* pts = L.pts + c.i0;
+                const float* pts = L.pts.data() + c.i0;
                 if (n < 2) break;
                 Microsoft::WRL::ComPtr<ID2D1PathGeometry> geo;
                 if (FAILED(g.d2d->CreatePathGeometry(&geo))) break;
@@ -410,11 +410,11 @@ static void replay(int s, HWND hwnd) {
                 int fam = (c.i2 >> 16) & 0xF;
                 int weight = c.i3;
                 if (len <= 0 || off < 0 || off + len > L.txtCount) break;
-                int wn = MultiByteToWideChar(CP_UTF8, 0, L.txt + off, len, nullptr, 0);
+                int wn = MultiByteToWideChar(CP_UTF8, 0, L.txt.data() + off, len, nullptr, 0);
                 if (wn <= 0) break;
                 std::wstring w;
                 w.resize((size_t)wn);
-                MultiByteToWideChar(CP_UTF8, 0, L.txt + off, len, w.data(), wn);
+                MultiByteToWideChar(CP_UTF8, 0, L.txt.data() + off, len, w.data(), wn);
                 IDWriteTextFormat* fmt = get_format(fam, c.p0, weight);
                 if (!fmt) break;
                 Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
@@ -1341,6 +1341,7 @@ MC_API void mc_set_surface_bg(int s, unsigned int color) {
 MC_API void mc_frame_begin(int s) {
     if (s < 0 || s > 2) return;
     McCmdList& L = g.lists[s];
+    L.ensure_alloc();
     L.count = 0;
     L.ptCount = 0;
     L.txtCount = 0;
@@ -1442,7 +1443,7 @@ MC_API void mc_draw_poly(int s, const float* pts, int n, unsigned int color, flo
     c.i1 = n;
     c.i2 = closed;
     c.i3 = fill;
-    memcpy(L.pts + L.ptCount, pts, sizeof(float) * 2 * n);
+    memcpy(L.pts.data() + L.ptCount, pts, sizeof(float) * 2 * n);
     L.ptCount += 2 * n;
     L.cmds[L.count++] = c;
 }
@@ -1453,7 +1454,7 @@ MC_API void mc_draw_text(int s, const char* text, int len, float x, float y, flo
     McCmdList& L = g.lists[s];
     if (L.count >= MC_CMD_MAX || L.txtCount + len > MC_TXT_MAX) return;
     int off = L.txtCount;
-    memcpy(L.txt + off, text, (size_t)len);
+    memcpy(L.txt.data() + off, text, (size_t)len);
     L.txtCount += len;
     McCmd c{};
     c.type = CMD_TEXT;

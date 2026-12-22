@@ -31,6 +31,7 @@ struct PluginInfo(Movable, Copyable, ImplicitlyCopyable):
     var action_label: String
     var action_cmd: String
     var accent_hex: String
+    var from_project: Bool
 
 
 def user_plugins_dir() -> String:
@@ -107,6 +108,7 @@ def marketplace_catalog() -> List[PluginInfo]:
             "Insert Benchmark Harness",
             "from std.time import perf_counter_ns\\n\\n\\ndef bench_loop(iters: Int = 1_000_000):\\n    var t0 = perf_counter_ns()\\n    var acc = 0\\n    for i in range(iters):\\n        acc += i\\n    var elapsed_ms = Float64(perf_counter_ns() - t0) / 1_000_000.0\\n    print(\"acc =\", acc, \"elapsed ms =\", elapsed_ms)\\n",
             "FF7549",
+            False,
         )
     )
     out.append(
@@ -116,7 +118,7 @@ def marketplace_catalog() -> List[PluginInfo]:
             "1.0.0",
             "moJoJo Team",
             "Code Generation",
-            "Generates idiomatic Mojo 1.4 SIMD vectorize[func, simd_width] loops with hardware-native lane width detection.",
+            "Generates idiomatic Mojo SIMD vectorize[func, simd_width] loops with hardware-native lane width detection.",
             "snippet",
             False,
             False,
@@ -124,6 +126,7 @@ def marketplace_catalog() -> List[PluginInfo]:
             "Insert SIMD Vectorize Kernel",
             "from std.algorithm import vectorize\\nfrom std.sys import simd_width_of\\n\\n\\ncomptime SIMD_W = simd_width_of[DType.float32]()\\n\\n\\ndef scale_buffer(buf: UnsafePointer[Float32], n: Int, factor: Float32):\\n    @parameter\\n    def kernel[w: Int](i: Int):\\n        var v = buf.load[width=w](i)\\n        buf.store(i, v * factor)\\n    vectorize[kernel, SIMD_W](n)\\n",
             "3574F0",
+            False,
         )
     )
     out.append(
@@ -141,6 +144,7 @@ def marketplace_catalog() -> List[PluginInfo]:
             "Insert Unit Test Template",
             "from std.testing import assert_equal, assert_true\\n\\n\\ndef test_example() raises:\\n    var result = 2 + 2\\n    assert_equal(result, 4)\\n    assert_true(result > 0)\\n    print(\"test_example passed!\")\\n",
             "2F9E5B",
+            False,
         )
     )
     out.append(
@@ -158,6 +162,7 @@ def marketplace_catalog() -> List[PluginInfo]:
             "Show Git Commit Graph",
             "git log --oneline --graph --decorate -n 20",
             "8B5CF6",
+            False,
         )
     )
     out.append(
@@ -175,6 +180,7 @@ def marketplace_catalog() -> List[PluginInfo]:
             "Clean Project Build Outputs",
             "powershell -NoProfile -Command \"Remove-Item -Force -ErrorAction SilentlyContinue build\\*.exe,build\\*.ll,build\\*.s; Write-Host '[Plugin] Cleaned build outputs.'\"",
             "EAB308",
+            False,
         )
     )
     out.append(
@@ -192,27 +198,29 @@ def marketplace_catalog() -> List[PluginInfo]:
             "Apply Emerald Pro Accent",
             "10B981",
             "10B981",
+            False,
         )
     )
     return out^
 
 
-def _parse_manifest(cfg_path: String, dir_path: String) -> PluginInfo:
+def _parse_manifest(cfg_path: String, dir_path: String, from_project: Bool = False) -> PluginInfo:
     var text = host.fs_read(cfg_path)
     var p = PluginInfo(
         "",
         "",
         "1.0.0",
-        "Local Plugin",
+        "Project Plugin" if from_project else "Local Plugin",
         "Tools",
-        "Custom local plugin loaded from disk.",
+        "Project-local plugin (requires trust before running commands)." if from_project else "Custom local plugin loaded from disk.",
         "command",
-        True,
+        False if from_project else True,
         True,
         dir_path,
         "Run Plugin",
         "",
         "3574F0",
+        from_project,
     )
     if text.byte_length() == 0:
         return p^
@@ -272,7 +280,7 @@ def _write_manifest(p: PluginInfo) -> Bool:
     return host.fs_write(join(p.dir_path, "plugin.cfg"), out)
 
 
-def _scan_dir(base_dir: String, mut disk_plugins: List[PluginInfo]) -> None:
+def _scan_dir(base_dir: String, mut disk_plugins: List[PluginInfo], from_project: Bool) -> None:
     if base_dir.byte_length() == 0 or not host.fs_is_dir(base_dir):
         return
     var raw = host.fs_list(base_dir)
@@ -288,15 +296,21 @@ def _scan_dir(base_dir: String, mut disk_plugins: List[PluginInfo]) -> None:
         var cfg = join(pdir, "plugin.cfg")
         if not host.fs_exists(cfg):
             continue
-        var parsed = _parse_manifest(cfg, pdir)
+        var parsed = _parse_manifest(cfg, pdir, from_project)
         if parsed.id.byte_length() == 0:
             parsed.id = folder
         if parsed.name.byte_length() == 0:
             parsed.name = folder
+        if from_project:
+            parsed.from_project = True
+            # Never auto-enable untrusted project-local command plugins from disk.
+            if parsed.kind == "command":
+                parsed.enabled = False
         var replaced = False
         for j in range(len(disk_plugins)):
             if disk_plugins[j].id == parsed.id:
-                disk_plugins[j] = parsed.copy()
+                if not from_project:
+                    disk_plugins[j] = parsed.copy()
                 replaced = True
                 break
         if not replaced:
@@ -304,20 +318,24 @@ def _scan_dir(base_dir: String, mut disk_plugins: List[PluginInfo]) -> None:
 
 
 def discover_plugins(project_root: String) -> List[PluginInfo]:
-    """Load installed plugins from disk and merge with Marketplace catalog."""
-    var disk = List[PluginInfo]()
-    _scan_dir(user_plugins_dir(), disk)
-    _scan_dir(project_plugins_dir(project_root), disk)
+    """Load installed plugins from disk and merge with Marketplace catalog.
+
+    Security invariant: project-local plugins under `<project>\\.mojojo\\plugins`
+    are NEVER allowed to override built-in catalog or user-installed plugin IDs.
+    """
+    var user_disk = List[PluginInfo]()
+    _scan_dir(user_plugins_dir(), user_disk, False)
 
     var out = marketplace_catalog()
-    for i in range(len(disk)):
-        var dp = disk[i].copy()
+    for i in range(len(user_disk)):
+        var dp = user_disk[i].copy()
         var found = False
         for j in range(len(out)):
             if out[j].id == dp.id:
                 out[j].installed = True
                 out[j].enabled = dp.enabled
                 out[j].dir_path = dp.dir_path
+                out[j].from_project = False
                 if dp.version.byte_length() > 0:
                     out[j].version = dp.version
                 if dp.action_cmd.byte_length() > 0:
@@ -326,6 +344,18 @@ def discover_plugins(project_root: String) -> List[PluginInfo]:
                 break
         if not found:
             out.append(dp^)
+
+    var proj_disk = List[PluginInfo]()
+    _scan_dir(project_plugins_dir(project_root), proj_disk, True)
+    for i in range(len(proj_disk)):
+        var pp = proj_disk[i].copy()
+        var conflict = False
+        for j in range(len(out)):
+            if out[j].id == pp.id:
+                conflict = True
+                break
+        if not conflict:
+            out.append(pp^)
     return out^
 
 

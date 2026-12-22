@@ -10,6 +10,7 @@ comptime JOB_RUN_EXE = 3
 comptime JOB_CLONE = 4
 comptime JOB_EMIT = 5
 comptime JOB_INSTALL_SDK = 6
+comptime JOB_GIT_OP = 7
 
 
 @fieldwise_init
@@ -35,6 +36,14 @@ def start_job(kind: Int, label: String, cmdline: String, cwd: String) -> Job:
     if id <= 0:
         return Job(0, kind, label, "[moJoJo] failed to start process\n", False, True, -1, 0, cmdline, cwd)
     return Job(id, kind, label, "", True, False, 0, 0, cmdline, cwd)
+
+
+def start_job_direct(kind: Int, label: String, exe: String, args: String, cwd: String) -> Job:
+    var id = host.proc_start_direct(exe, args, cwd)
+    var disp = quote(exe) + (" " + args if args.byte_length() > 0 else "")
+    if id <= 0:
+        return Job(0, kind, label, "[moJoJo] failed to start process: " + exe + "\n", False, True, -1, 0, disp, cwd)
+    return Job(id, kind, label, "", True, False, 0, 0, disp, cwd)
 
 
 def poll_job(mut job: Job) -> Bool:
