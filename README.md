@@ -1,5 +1,5 @@
 <div align="center">
-
+# ATTENTION!! CRITICAL BUGS WERE FOUND, DO NOT USE WHILE YOU SEE THIS TEXT
 # moJoJo
 
 **Native Mojo IDE for Windows x64 — crafted in Mojo with a PyCharm New UI experience**
