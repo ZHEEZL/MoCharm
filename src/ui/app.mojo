@@ -3607,8 +3607,8 @@ struct App(Movable):
         elif action == A_DLG_FONT_PLUS:
             self._change_font(1)
         elif action == A_DLG_FONT_RESET:
-            self.edit_font = "Cascadia Code"
-            self.settings.editor_font = "Cascadia Code"
+            self.edit_font = "JetBrains Mono"
+            self.settings.editor_font = "JetBrains Mono"
             self.reconfigure_editor()
             save_settings(self.settings)
             self.draw_popup()

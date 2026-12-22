@@ -11,6 +11,7 @@
 #include <windowsx.h>
 #include <d2d1.h>
 #include <dwrite.h>
+#include <dwrite_3.h>
 #include <dwmapi.h>
 #include <uxtheme.h>
 #include <shobjidl.h>
@@ -146,12 +147,13 @@ struct McState {
     McCmdList lists[3];
     Microsoft::WRL::ComPtr<ID2D1Factory> d2d;
     Microsoft::WRL::ComPtr<IDWriteFactory> dw;
+    Microsoft::WRL::ComPtr<IDWriteFontCollection1> privateFonts;
     Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> rt[3];
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush[3];
     Microsoft::WRL::ComPtr<ID2D1StrokeStyle> roundStroke;
     Microsoft::WRL::ComPtr<ID2D1StrokeStyle> flatStroke;
     wchar_t uiFamily[128] = L"Segoe UI";
-    wchar_t monoFamily[128] = L"Cascadia Code";
+    wchar_t monoFamily[128] = L"JetBrains Mono";
 };
 
 extern McState g;

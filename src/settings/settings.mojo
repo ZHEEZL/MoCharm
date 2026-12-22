@@ -31,7 +31,7 @@ def default_settings() -> Settings:
     return Settings(
         theme=0,
         font_size=13,
-        editor_font="Cascadia Code",
+        editor_font="JetBrains Mono",
         sdk_path="",
         last_project="",
         sidebar_open=True,

@@ -90,6 +90,7 @@ static HWND sci_make_child(int id) {
         SendMessageW(h, SCI_SETHSCROLLBAR, 0, 0);
         SendMessageW(h, SCI_SETVSCROLLBAR, 0, 0);
         SendMessageW(h, SCI_SETSCROLLWIDTHTRACKING, 1, 0);
+        SendMessageW(h, 2611, 3, 0); // SCI_SETFONTQUALITY = SC_EFF_QUALITY_LCD_OPTIMIZED
     }
     return h;
 }
@@ -324,7 +325,7 @@ static inline COLORREF to_colorref(unsigned int c) {
 MC_API void mc_sci_style_set(int style, unsigned int fg, unsigned int bg, int bold, int italic,
                              int underline, const char* font_utf8, int font_len, float size_logical_px) {
     if (!sci_t()) return;
-    std::wstring wfont = mc_w(font_utf8, font_len);
+    std::string font_s = (font_utf8 && font_len > 0) ? std::string(font_utf8, (size_t)font_len) : std::string("JetBrains Mono");
     // Scintilla already scales point sizes by monitor DPI (LOGPIXELSY / 72).
     // Convert logical px (at 96 DPI) -> hundredths of a point without multiplying by g.scale.
     int size_pt_100 = (int)lroundf(size_logical_px * 75.0f);
@@ -334,7 +335,7 @@ MC_API void mc_sci_style_set(int style, unsigned int fg, unsigned int bg, int bo
     SendMessageW(sci_t(), SCI_STYLESETBOLD, (WPARAM)style, (LPARAM)(bold ? 1 : 0));
     SendMessageW(sci_t(), SCI_STYLESETITALIC, (WPARAM)style, (LPARAM)(italic ? 1 : 0));
     SendMessageW(sci_t(), SCI_STYLESETUNDERLINE, (WPARAM)style, (LPARAM)(underline ? 1 : 0));
-    SendMessageW(sci_t(), SCI_STYLESETFONT, (WPARAM)style, (LPARAM)wfont.c_str());
+    SendMessageW(sci_t(), SCI_STYLESETFONT, (WPARAM)style, (LPARAM)font_s.c_str());
     SendMessageW(sci_t(), SCI_STYLESETSIZEFRACTIONAL, (WPARAM)style, (LPARAM)size_pt_100);
 }
 

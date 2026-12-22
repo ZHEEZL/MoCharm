@@ -34,6 +34,13 @@ foreach ($f in $files) {
     if (Test-Path $src) { Copy-Item -Force $src $pkgDir }
 }
 Copy-Item -Force (Join-Path $root 'scripts\install_mojo.ps1') (Join-Path $pkgDir 'install_mojo.ps1')
+$fontsSrc = Join-Path $root 'assets\fonts'
+if (Test-Path $fontsSrc) {
+    $fontsDst = Join-Path $pkgDir 'fonts'
+    New-Item -ItemType Directory -Force -Path $fontsDst | Out-Null
+    Copy-Item -Force "$fontsSrc\*.ttf" $fontsDst
+    if (Test-Path (Join-Path $fontsSrc 'OFL-Notice.txt')) { Copy-Item -Force (Join-Path $fontsSrc 'OFL-Notice.txt') $fontsDst }
+}
 Copy-Item -Force (Join-Path $root 'third_party\scintilla\License.txt') (Join-Path $pkgDir 'Scintilla-License.txt')
 Copy-Item -Force (Join-Path $root 'README.md') (Join-Path $pkgDir 'README.md')
 

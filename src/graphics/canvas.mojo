@@ -39,7 +39,7 @@ struct Canvas:
         self.accent = theme.accent
         self.surface = theme.surface
         self.active = theme.active
-        self.mono_font = "Cascadia Code"
+        self.mono_font = "JetBrains Mono"
 
     def rect(
         self,

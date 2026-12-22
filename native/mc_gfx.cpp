@@ -123,14 +123,76 @@ static HCURSOR cursor_for(int t) {
 // ---------------------------------------------------------------------------
 // DirectWrite helpers
 // ---------------------------------------------------------------------------
-static bool family_exists(const wchar_t* name) {
-    if (!g.dw) return false;
-    Microsoft::WRL::ComPtr<IDWriteFontCollection> coll;
-    if (FAILED(g.dw->GetSystemFontCollection(&coll, FALSE))) return false;
+static std::wstring gfx_module_dir() {
+    wchar_t buf[MAX_PATH]{};
+    GetModuleFileNameW(g.hinst, buf, MAX_PATH);
+    std::wstring s(buf);
+    size_t pos = s.find_last_of(L"\\/");
+    return pos == std::wstring::npos ? L"." : s.substr(0, pos);
+}
+
+static void load_bundled_fonts() {
+    std::wstring dirs[3] = {
+        gfx_module_dir() + L"\\fonts",
+        gfx_module_dir() + L"\\assets\\fonts",
+        L"assets\\fonts"
+    };
+    std::vector<std::wstring> files;
+    for (const auto& d : dirs) {
+        WIN32_FIND_DATAW fd{};
+        HANDLE h = FindFirstFileW((d + L"\\*.ttf").c_str(), &fd);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                files.push_back(d + L"\\" + fd.cFileName);
+            }
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+        if (!files.empty()) break;
+    }
+    if (files.empty()) return;
+
+    // 1) Register privately for GDI / Scintilla editor rendering
+    for (const auto& f : files) {
+        AddFontResourceExW(f.c_str(), FR_PRIVATE, 0);
+    }
+
+    // 2) Register privately for DirectWrite / Direct2D UI rendering
+    Microsoft::WRL::ComPtr<IDWriteFactory5> dw5;
+    if (g.dw && SUCCEEDED(g.dw.As(&dw5)) && dw5) {
+        Microsoft::WRL::ComPtr<IDWriteFontSetBuilder1> builder;
+        if (SUCCEEDED(dw5->CreateFontSetBuilder(&builder)) && builder) {
+            bool added = false;
+            for (const auto& f : files) {
+                Microsoft::WRL::ComPtr<IDWriteFontFile> ff;
+                if (SUCCEEDED(dw5->CreateFontFileReference(f.c_str(), nullptr, &ff)) && ff) {
+                    if (SUCCEEDED(builder->AddFontFile(ff.Get()))) added = true;
+                }
+            }
+            if (added) {
+                Microsoft::WRL::ComPtr<IDWriteFontSet> fset;
+                if (SUCCEEDED(builder->CreateFontSet(&fset)) && fset) {
+                    dw5->CreateFontCollectionFromFontSet(fset.Get(), &g.privateFonts);
+                }
+            }
+        }
+    }
+}
+
+static bool family_in_collection(IDWriteFontCollection* coll, const wchar_t* name) {
+    if (!coll) return false;
     UINT32 idx = 0;
     BOOL exists = FALSE;
     coll->FindFamilyName(name, &idx, &exists);
     return exists != FALSE;
+}
+
+static bool family_exists(const wchar_t* name) {
+    if (!g.dw) return false;
+    if (g.privateFonts && family_in_collection(g.privateFonts.Get(), name)) return true;
+    Microsoft::WRL::ComPtr<IDWriteFontCollection> coll;
+    if (FAILED(g.dw->GetSystemFontCollection(&coll, FALSE))) return false;
+    return family_in_collection(coll.Get(), name);
 }
 
 static void choose_families() {
@@ -159,8 +221,13 @@ static IDWriteTextFormat* get_format(int fam, float size, int weight) {
             return g_fmts[i].fmt.Get();
     }
     if (g_fmtCount >= 128) g_fmtCount = 0;
+    const wchar_t* fname = (fam == 1) ? g.monoFamily : g.uiFamily;
+    IDWriteFontCollection* coll = nullptr;
+    if (g.privateFonts && family_in_collection(g.privateFonts.Get(), fname)) {
+        coll = g.privateFonts.Get();
+    }
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt;
-    HRESULT hr = g.dw->CreateTextFormat(fam == 1 ? g.monoFamily : g.uiFamily, nullptr,
+    HRESULT hr = g.dw->CreateTextFormat(fname, coll,
         (DWRITE_FONT_WEIGHT)weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
         size, L"en-us", &fmt);
     if (FAILED(hr) || !fmt) return nullptr;
@@ -909,6 +976,7 @@ MC_API int mc_init(void) {
         D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT,
         D2D1_LINE_JOIN_MITER, 10.0f, D2D1_DASH_STYLE_SOLID, 0.0f);
     g.d2d->CreateStrokeStyle(fp, nullptr, 0, &g.flatStroke);
+    load_bundled_fonts();
     choose_families();
 
     WNDCLASSEXW wc{};

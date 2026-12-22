@@ -63,4 +63,10 @@ $ico = Join-Path $root 'assets\mojojo.ico'
 if (Test-Path $ico) { Copy-Item -Force $ico $bin }
 $inst = Join-Path $root 'scripts\install_mojo.ps1'
 if (Test-Path $inst) { Copy-Item -Force $inst $bin }
+$fontsSrc = Join-Path $root 'assets\fonts'
+if (Test-Path $fontsSrc) {
+    $fontsDst = Join-Path $bin 'fonts'
+    New-Item -ItemType Directory -Force -Path $fontsDst | Out-Null
+    Copy-Item -Force "$fontsSrc\*.ttf" $fontsDst
+}
 Write-Host "staged: $bin"
