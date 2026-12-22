@@ -64,6 +64,10 @@ def decode_plugin_escapes(s: String) -> String:
                 out += "\\"
                 i += 2
                 continue
+            elif nx == 34:  # \"
+                out += "\""
+                i += 2
+                continue
         out += substr(s, i, i + 1)
         i += 1
     return out
@@ -101,7 +105,7 @@ def marketplace_catalog() -> List[PluginInfo]:
             False,
             "",
             "Insert Benchmark Harness",
-            "from std.time import perf_counter_ns\\n\\n\\ndef bench_loop(iters: Int = 1_000_000):\\n    var t0 = perf_counter_ns()\\n    var acc = 0\\n    for i in range(iters):\\n        acc += i\\n    var elapsed_ms = Float64(perf_counter_ns() - t0) / 1_000_000.0\\n    print(\\\"acc =\\\", acc, \\\"elapsed ms =\\\", elapsed_ms)\\n",
+            "from std.time import perf_counter_ns\\n\\n\\ndef bench_loop(iters: Int = 1_000_000):\\n    var t0 = perf_counter_ns()\\n    var acc = 0\\n    for i in range(iters):\\n        acc += i\\n    var elapsed_ms = Float64(perf_counter_ns() - t0) / 1_000_000.0\\n    print(\"acc =\", acc, \"elapsed ms =\", elapsed_ms)\\n",
             "FF7549",
         )
     )
@@ -135,7 +139,7 @@ def marketplace_catalog() -> List[PluginInfo]:
             False,
             "",
             "Insert Unit Test Template",
-            "from std.testing import assert_equal, assert_true\\n\\n\\ndef test_example() raises:\\n    var result = 2 + 2\\n    assert_equal(result, 4)\\n    assert_true(result > 0)\\n    print(\\\"test_example passed!\\\")\\n",
+            "from std.testing import assert_equal, assert_true\\n\\n\\ndef test_example() raises:\\n    var result = 2 + 2\\n    assert_equal(result, 4)\\n    assert_true(result > 0)\\n    print(\"test_example passed!\")\\n",
             "2F9E5B",
         )
     )

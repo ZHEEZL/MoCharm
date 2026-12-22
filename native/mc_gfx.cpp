@@ -90,11 +90,11 @@ bool mc_is_global_shortcut(int vk, int mods) {
     if ((mods & MC_MOD_ALT) && (vk == VK_RETURN || vk == VK_UP || vk == VK_DOWN)) return true;
     if ((mods & MC_MOD_CTRL) && (mods & MC_MOD_ALT) && (vk == 'L' || vk == 'S')) return true;
     if (mods & MC_MOD_CTRL) {
-        if ((mods & MC_MOD_SHIFT) && (vk == 'A' || vk == 'K' || vk == 'F' || vk == 'I' || vk == 'S')) return true;
+        if ((mods & MC_MOD_SHIFT) && (vk == 'A' || vk == 'K' || vk == 'F' || vk == 'I' || vk == 'S' || vk == 'Z')) return true;
         switch (vk) {
             case 'S': case 'N': case 'O': case 'W': case 'P': case 'B':
             case 'G': case 'H': case 'F': case 'J': case 'T': case 'Q':
-            case 'K': case 'I': case 'E': case 'D':
+            case 'K': case 'I': case 'E': case 'D': case 'Z': case 'Y':
             case VK_OEM_PERIOD: case VK_OEM_COMMA: case VK_OEM_2:
             case VK_TAB: case VK_SPACE: case VK_PRIOR: case VK_NEXT:
             case VK_OEM_PLUS: case VK_OEM_MINUS: case VK_ADD: case VK_SUBTRACT:

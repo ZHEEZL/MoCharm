@@ -582,6 +582,7 @@ struct App(Movable):
     var sig_sym: Symbol
     var sig_arg: Int
     var autoclose_busy: Bool
+    var need_relex: Bool
     # Split & minimap
     var split_on: Bool
     var split_x: Int
@@ -772,6 +773,7 @@ struct App(Movable):
         self.sig_sym = Symbol("", 0, "", 0, "", "", 0)
         self.sig_arg = 0
         self.autoclose_busy = False
+        self.need_relex = False
         self.split_on = False
         self.split_x = -1
         self.split_y = -1
@@ -1875,7 +1877,11 @@ struct App(Movable):
             self.dirty = True
             return
         var pos = scintilla.get_pos()
-        scintilla.set_text(fmt)
+        var total = scintilla.text_length()
+        scintilla.begin_undo()
+        scintilla.set_sel(0, total)
+        scintilla.replace_sel(fmt)
+        scintilla.end_undo()
         scintilla.goto_pos(min(pos, fmt.byte_length()))
         self.tabs[self.active].dirty = True
         self.tabs[self.active].text = fmt
@@ -3465,27 +3471,40 @@ struct App(Movable):
             self._request_quit()
         elif action == A_UNDO:
             if self.has_tab():
+                host.sci_target(0)
                 scintilla.undo()
+                self.refresh_lex()
+                self._update_title()
                 host.sci_focus()
                 self.dirty = True
         elif action == A_REDO:
             if self.has_tab():
+                host.sci_target(0)
                 scintilla.redo()
+                self.refresh_lex()
+                self._update_title()
                 host.sci_focus()
                 self.dirty = True
         elif action == A_CUT:
             if self.has_tab():
+                host.sci_target(0)
                 scintilla.cut()
+                self.refresh_lex()
+                self._update_title()
                 host.sci_focus()
                 self.dirty = True
         elif action == A_COPY:
             if self.has_tab():
+                host.sci_target(0)
                 scintilla.copy()
                 host.sci_focus()
                 self.dirty = True
         elif action == A_PASTE:
             if self.has_tab():
+                host.sci_target(0)
                 scintilla.paste()
+                self.refresh_lex()
+                self._update_title()
                 host.sci_focus()
                 self.dirty = True
         elif action == A_SELECT_ALL:
@@ -4576,6 +4595,10 @@ struct App(Movable):
             self._dispatch(A_PALETTE_OPEN, 0)
         elif ctrl and vk == host.VK_OEM_2:  # Ctrl+/
             self._dispatch(A_COMMENT_LINE, 0)
+        elif ctrl and vk == 90:  # Ctrl+Z (Undo) / Ctrl+Shift+Z (Redo)
+            self._dispatch(A_REDO if shift else A_UNDO, 0)
+        elif ctrl and vk == 89:  # Ctrl+Y (Redo)
+            self._dispatch(A_REDO, 0)
         elif ctrl and vk == 68:  # Ctrl+D
             self._dispatch(A_DUP_LINE, 0)
         elif ctrl and shift and vk == 75:  # Ctrl+Shift+K
@@ -4656,6 +4679,7 @@ struct App(Movable):
         elif code == host.SCIN_MODIFIED:
             if (c & 0x3) != 0:
                 self.tabs[self.active].dirty = True
+                self.need_relex = True
                 if (c & 0x2) != 0 and self.popup_kind == POPUP_COMPLETE:
                     if scintilla.get_pos() < self.complete_start:
                         self.close_popup()
@@ -4785,6 +4809,9 @@ struct App(Movable):
                 if finished:
                     self._on_job_finished()
             if self.has_tab() and not self.welcome_on:
+                if self.need_relex:
+                    self.need_relex = False
+                    self.refresh_lex()
                 var pl = self.tabs[self.active].line
                 var pc = self.tabs[self.active].col
                 var ppos = self.tabs[self.active].pos
@@ -6365,6 +6392,8 @@ struct App(Movable):
             kkeys.append("Ctrl+/")
             kacts.append("Move Line Up / Down")
             kkeys.append("Alt+Up / Alt+Down")
+            kacts.append("Undo / Redo")
+            kkeys.append("Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z)")
             kacts.append("Duplicate / Delete Line")
             kkeys.append("Ctrl+D / Ctrl+Shift+K")
             kacts.append("Find / Replace / Find in Files")
