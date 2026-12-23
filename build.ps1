@@ -7,7 +7,8 @@ param(
     [switch]$HostOnly,
     [switch]$Release,
     [string]$MojoCmd = '',
-    [string]$Optimize = '-O2'
+    [string]$Optimize = '-O2',
+    [string]$TargetCpu = 'x86-64'
 )
 $ErrorActionPreference = 'Stop'
 if ($Release) { $Optimize = '-O3' }
@@ -45,11 +46,15 @@ try {
     # and judge success by the exit code only.
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    $out = & $MojoCmd build 'src\main.mojo' -o $exe -Xlinker $lib -Xlinker '/SUBSYSTEM:WINDOWS' -Xlinker '/ENTRY:mainCRTStartup' $Optimize 2>&1 | Out-String
+    $targetArgs = @('--target-triple', 'x86_64-pc-windows-msvc')
+    if ($TargetCpu -and $TargetCpu -ne 'native') {
+        $targetArgs += @('--target-cpu', $TargetCpu)
+    }
+    $out = & $MojoCmd build 'src\main.mojo' -o $exe @targetArgs -Xlinker $lib -Xlinker '/SUBSYSTEM:WINDOWS' -Xlinker '/ENTRY:mainCRTStartup' $Optimize 2>&1 | Out-String
     $code = $LASTEXITCODE
     $ErrorActionPreference = $prev
     if ($code -ne 0) { Write-Host $out; throw "mojo build failed ($code)" }
-    Write-Host ("app: {0} ({1:N0} bytes, {2:N1}s)" -f $exe, (Get-Item $exe).Length, ((Get-Date) - $t0).TotalSeconds)
+    Write-Host ("app: {0} ({1:N0} bytes, target={2}, {3:N1}s)" -f $exe, (Get-Item $exe).Length, $TargetCpu, ((Get-Date) - $t0).TotalSeconds)
 } finally { Pop-Location }
 
 # 3) Runtime DLLs next to the exe so it starts from any folder
